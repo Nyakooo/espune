@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+data/*.mp3
+data/*.wav
+data/*.flac
+data/*.ogg
+*.bin
+*.elf
