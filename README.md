@@ -25,7 +25,7 @@
 
 ## 完整引脚连接总表
 
-全部引脚宏定义集中在 [src/config.h](src/config.h)，以下为已实机验证的完整接线对应表。
+全部引脚宏定义集中在 [src/config.h](src/config.h)，完整电气原理图、电源拓扑、分模块排针与 PCM5102A 背面焊盘图纸见 [硬件原理与接线图纸 (docs/HARDWARE_SCHEMATIC.md)](docs/HARDWARE_SCHEMATIC.md)。以下为已实机验证的完整接线对应表。
 
 | 所属模块 | 模块引脚 | ESP32-S3 引脚 | 信号类型 / 宏定义 | 接线规则与注意事项 |
 | --- | --- | --- | --- | --- |
@@ -120,7 +120,9 @@ pio device monitor -b 115200
 ```text
 ├── partitions_16mb.csv       # 16 MB Flash 分区表（4 MB app0 + NVS + 扩展分区）
 ├── platformio.ini            # PlatformIO 构建配置（esp32-s3-devkitc-1 与 PC SDL2 simulator）
-├── docs/assets/cover.jpg     # README 实物封面图
+├── docs/
+│   ├── HARDWARE_SCHEMATIC.md # 硬件原理图、电源拓扑、分模块排针/焊盘图纸与网络表
+│   └── assets/cover.jpg      # README 实物封面图
 ├── include/
 │   ├── lv_conf.h             # PC 模拟器 LVGL 配置
 │   └── third_party/          # dr_flac.h、stb_vorbis.c 等单头文件解码器
