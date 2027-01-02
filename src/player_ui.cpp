@@ -218,19 +218,41 @@ float PlayerUI::stepTime() {
   return dt;
 }
 
-void PlayerUI::setBleUiState(bool connected, bool pendingApproval, bool allowSelected) {
+void PlayerUI::setBleUiState(bool connected, bool pendingApproval, bool allowSelected,
+                             const char* pendingName) {
   bleConnected_ = connected;
   blePendingApproval_ = pendingApproval;
   bleAllowSelected_ = allowSelected;
+  if (pendingName != nullptr) {
+    snprintf(blePendingName_, sizeof(blePendingName_), "%s", pendingName);
+  } else {
+    blePendingName_[0] = '\0';
+  }
 }
 
-void PlayerUI::setBleForgetModal(bool active, bool confirmYes, const char* targetAddr) {
+void PlayerUI::setBleForgetModal(bool active, bool confirmYes, const char* targetAddr,
+                                 const char* targetName) {
   bleForgetActive_ = active;
   bleForgetYes_ = confirmYes;
   if (targetAddr != nullptr) {
     snprintf(bleForgetAddr_, sizeof(bleForgetAddr_), "%s", targetAddr);
   } else {
     bleForgetAddr_[0] = '\0';
+  }
+  if (targetName != nullptr) {
+    snprintf(bleForgetName_, sizeof(bleForgetName_), "%s", targetName);
+  } else {
+    bleForgetName_[0] = '\0';
+  }
+}
+
+void PlayerUI::setWifiForgetModal(bool active, bool confirmYes, const char* targetSsid) {
+  wifiForgetActive_ = active;
+  wifiForgetYes_ = confirmYes;
+  if (targetSsid != nullptr) {
+    snprintf(wifiForgetSsid_, sizeof(wifiForgetSsid_), "%s", targetSsid);
+  } else {
+    wifiForgetSsid_[0] = '\0';
   }
 }
 
@@ -245,16 +267,17 @@ void PlayerUI::drawBleIcon(int16_t cx, int16_t cy, uint16_t color) {
 
 void PlayerUI::drawBleStatusBadge() {
   if (!bleConnected_) return;
-  int16_t cx = 160;
-  int16_t cy = 18;
+  int16_t cx = 136;
+  int16_t cy = 20;
   switch (activeScreen_) {
-    case UiScreen::Home:       cx = 162; cy = 18; break;
-    case UiScreen::Browser:    cx = 184; cy = 18; break;
-    case UiScreen::Player:     cx = 180; cy = 17; break;
-    case UiScreen::Effects:    cx = 130; cy = 19; break;
-    case UiScreen::SystemInfo: cx = 218; cy = 18; break;
-    case UiScreen::BleDevices: cx = 218; cy = 18; break;
-    default: break;
+    case UiScreen::Home:         cx = 151; cy = 21; break;
+    case UiScreen::Browser:      cx = 166; cy = 20; break;
+    case UiScreen::Player:       cx = 148; cy = 17; break;
+    case UiScreen::Effects:      cx = 114; cy = 20; break;
+    case UiScreen::SystemInfo:   cx = 220; cy = 20; break;
+    case UiScreen::BleDevices:   cx = 220; cy = 20; break;
+    case UiScreen::WifiManage:   cx = 220; cy = 20; break;
+    default: return;
   }
   drawBleIcon(cx, cy, kColSky);
 }
@@ -287,7 +310,11 @@ void PlayerUI::drawBleApprovalModal() {
   drawBleIcon(TFT_WIDTH / 2, my + 28, kColIce);
 
   drawUtf8Centered("蓝牙连接请求", TFT_WIDTH / 2, my + 68, kColTextMain);
-  drawUtf8Centered("手机请求遥控播放器", TFT_WIDTH / 2, my + 90, kColTextSoft);
+  if (blePendingName_[0] != '\0') {
+    drawUtf8Clipped(blePendingName_, mx + 14, my + 90, mw - 28, kColIce);
+  } else {
+    drawUtf8Centered("新设备请求遥控播放器", TFT_WIDTH / 2, my + 90, kColTextSoft);
+  }
 
   // Two tactile buttons: 拒绝 (left) | 允许 (right)
   constexpr int16_t btnY = my + 104;
@@ -329,15 +356,23 @@ void PlayerUI::drawBleForgetModal() {
   canvas_.drawRoundRect(mx, my, mw, mh, 18, kColCoral);
   canvas_.drawRoundRect(mx + 1, my + 1, mw - 2, mh - 2, 17, kColCardBorder);
 
-  drawUtf8Centered("删除此蓝牙设备?", TFT_WIDTH / 2, my + 30, kColTextMain);
+  drawUtf8Centered("删除此蓝牙设备?", TFT_WIDTH / 2, my + 28, kColTextMain);
 
-  canvas_.setTextSize(1);
-  canvas_.setTextColor(kColIce);
-  const int16_t addrW = static_cast<int16_t>(strlen(bleForgetAddr_) * 6);
-  canvas_.setCursor((TFT_WIDTH - addrW) / 2, my + 48);
-  canvas_.print(bleForgetAddr_);
-
-  drawUtf8Centered("删除后下次需重新授权", TFT_WIDTH / 2, my + 74, kColTextMuted);
+  if (bleForgetName_[0] != '\0') {
+    drawUtf8Clipped(bleForgetName_, mx + 14, my + 52, mw - 28, kColIce);
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(kColTextMuted);
+    const int16_t addrW = static_cast<int16_t>(strlen(bleForgetAddr_) * 6);
+    canvas_.setCursor((TFT_WIDTH - addrW) / 2, my + 62);
+    canvas_.print(bleForgetAddr_);
+  } else {
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(kColIce);
+    const int16_t addrW = static_cast<int16_t>(strlen(bleForgetAddr_) * 6);
+    canvas_.setCursor((TFT_WIDTH - addrW) / 2, my + 48);
+    canvas_.print(bleForgetAddr_);
+    drawUtf8Centered("删除后下次需重新授权", TFT_WIDTH / 2, my + 74, kColTextMuted);
+  }
 
   constexpr int16_t btnY = my + 90;
   constexpr int16_t btnW = 82;
@@ -359,10 +394,60 @@ void PlayerUI::drawBleForgetModal() {
   drawUtf8Centered("拧选切换 · 短按确认", TFT_WIDTH / 2, my + mh - 6, kColTextMuted);
 }
 
-void PlayerUI::finishFrame(uint32_t frameStartUs) {
+void PlayerUI::drawWifiForgetModal() {
+  if (!wifiForgetActive_) return;
+
+  uint16_t* buf = canvas_.buffer();
+  if (buf != nullptr) {
+    constexpr size_t kTotal = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT;
+    for (size_t i = 0; i < kTotal; ++i) {
+      buf[i] = (buf[i] & 0xF7DE) >> 1;
+    }
+  }
+
+  constexpr int16_t mx = 18;
+  constexpr int16_t my = 86;
+  constexpr int16_t mw = TFT_WIDTH - 36;
+  constexpr int16_t mh = 148;
+  canvas_.fillRoundRect(mx, my, mw, mh, 18, kColCard);
+  canvas_.drawRoundRect(mx, my, mw, mh, 18, kColCoral);
+  canvas_.drawRoundRect(mx + 1, my + 1, mw - 2, mh - 2, 17, kColCardBorder);
+
+  drawUtf8Centered("Wi-Fi 操作", TFT_WIDTH / 2, my + 30, kColTextMain);
+  drawUtf8Clipped(wifiForgetSsid_, mx + 18, my + 56, mw - 36, kColIce);
+  drawUtf8Centered("连接此路由器或删除记录", TFT_WIDTH / 2, my + 76, kColTextMuted);
+
+  constexpr int16_t btnY = my + 90;
+  constexpr int16_t btnW = 82;
+  constexpr int16_t btnH = 32;
+  constexpr int16_t leftX = mx + 14;
+  constexpr int16_t rightX = mx + mw - 14 - btnW;
+
+  const bool connSel = !wifiForgetYes_;
+  const bool delSel = wifiForgetYes_;
+
+  canvas_.fillRoundRect(leftX, btnY, btnW, btnH, 12, connSel ? kColSky : kColBgDeep);
+  canvas_.drawRoundRect(leftX, btnY, btnW, btnH, 12, connSel ? kColIce : kColCardBorder);
+  drawUtf8Centered("连接", leftX + btnW / 2, btnY + 22, connSel ? kColTextMain : kColTextSoft);
+
+  canvas_.fillRoundRect(rightX, btnY, btnW, btnH, 12, delSel ? kColCoral : kColBgDeep);
+  canvas_.drawRoundRect(rightX, btnY, btnW, btnH, 12, delSel ? kColSunny : kColCardBorder);
+  drawUtf8Centered("删除", rightX + btnW / 2, btnY + 22, delSel ? kColTextMain : kColTextSoft);
+
+  drawUtf8Centered("短按确认 · 长按取消", TFT_WIDTH / 2, my + mh - 6, kColTextMuted);
+}
+
+void PlayerUI::finishFrame(uint32_t frameStartUs, float dt) {
+  // Layer 1: Top navigation bar status badge (always below popups & modals)
   drawBleStatusBadge();
+  // Layer 2: Floating HUD popups (Volume OSD / Toast)
+  if (dt >= 0.0f) {
+    drawFloatingHud(dt);
+  }
+  // Layer 3: Blocking confirmation modals (highest z-order)
   drawBleApprovalModal();
   drawBleForgetModal();
+  drawWifiForgetModal();
   const uint32_t pushStartUs = micros();
   canvas_.pushToDisplay(display_);
   const uint32_t endUs = micros();
@@ -393,7 +478,7 @@ void PlayerUI::onScreenEnter(UiScreen screen, int16_t slideDir) {
   activeScreen_ = screen;
   pageSlideSpring_.snap(static_cast<float>(slideDir * 28));
   pageSlideSpring_.setTarget(0.0f);
-  if (screen == UiScreen::BleDevices) {
+  if (screen == UiScreen::BleDevices || screen == UiScreen::WifiManage) {
     effectsCursorSpring_.snap(44.0f);
     effectsCursorSpring_.setTarget(44.0f);
   }
@@ -995,20 +1080,31 @@ void PlayerUI::formatTime(uint32_t totalSeconds, char out[6]) {
            static_cast<unsigned long>(secs));
 }
 
-void PlayerUI::showMessage(const char* headline, const char* line1, const char* line2) {
+void PlayerUI::showMessage(const char* headline, const char* line1, const char* line2,
+                           const CoverArt* cover) {
   if (!canvas_.isReady()) return;
   const uint32_t t0 = micros();
-  blitBackground(nullptr, true);
+  // Use active cover poster or soft sky-blue gradient (never flat solid black)
+  blitBackground(cover, false);
+  uint16_t* buf = canvas_.buffer();
+  if (buf != nullptr) {
+    constexpr size_t kTotal = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT;
+    for (size_t i = 0; i < kTotal; ++i) {
+      buf[i] = (buf[i] & 0xF7DE) >> 1;
+    }
+  }
   canvas_.fillRoundRect(16, 86, TFT_WIDTH - 32, 136, 18, kColCard);
   canvas_.drawRoundRect(16, 86, TFT_WIDTH - 32, 136, 18, kColSky);
-  drawUtf8Centered(headline != nullptr ? headline : "ESPUNE", TFT_WIDTH / 2, 128, kColSunny);
-  if (line1 != nullptr) drawUtf8Centered(line1, TFT_WIDTH / 2, 164, kColTextMain);
+  canvas_.drawRoundRect(17, 87, TFT_WIDTH - 34, 134, 17, kColCardBorder);
+  drawUtf8Centered(headline != nullptr ? headline : "Espune", TFT_WIDTH / 2, 126, kColSunny);
+  if (line1 != nullptr) drawUtf8Clipped(line1, 28, 162, TFT_WIDTH - 56, kColTextMain);
   if (line2 != nullptr) drawUtf8Centered(line2, TFT_WIDTH / 2, 192, kColTextSoft);
   finishFrame(t0);
 }
 
 void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
-                          const SdMusicLibrary& lib, const CoverArt* cover) {
+                          const SdMusicLibrary& lib, const WifiTransferView& wifiView,
+                          const CoverArt* cover) {
   if (!canvas_.isReady()) return;
   const uint32_t t0 = micros();
   const float dt = stepTime();
@@ -1018,14 +1114,70 @@ void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
   blitBackground(cover, true);
   const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
 
-  // Crisp Cartoon Header Pill
-  canvas_.fillRoundRect(12 + slideX, 8, 96, 26, 13, kColCard);
-  canvas_.drawRoundRect(12 + slideX, 8, 96, 26, 13, kColSky);
-  canvas_.setTextSize(2);
-  canvas_.setTextColor(kColTextMain);
-  canvas_.setCursor(22 + slideX, 14);
-  canvas_.print("espune");
-  canvas_.fillCircle(99 + slideX, 21, 3, kColSunny);
+  // Top-left live status pill (y = 9..33, symmetrical with top-right volume pill)
+  // Shows live Wi-Fi IP when online, or TF capacity + active DSP preset when offline
+  const bool staOn = (wifiView.mode == WifiTransferMode::StaReady && wifiView.ip[0] != '\0');
+  const bool apOn = (wifiView.mode == WifiTransferMode::ApReady && wifiView.ip[0] != '\0');
+  const uint16_t leftBorder = staOn ? kColMint : (apOn ? kColSunny : kColCardBorder);
+  canvas_.fillRoundRect(12 + slideX, 9, 128, 24, 12, kColCard);
+  canvas_.drawRoundRect(12 + slideX, 9, 128, 24, 12, leftBorder);
+
+  if (staOn || apOn) {
+    // Minimalist Wi-Fi signal icon (cx = 24, cy = 24)
+    const uint16_t wCol = staOn ? kColMint : kColSunny;
+    const int16_t wx = 24 + slideX;
+    const int16_t wy = 24;
+    canvas_.fillCircle(wx, wy, 1, wCol);
+    canvas_.drawFastHLine(wx - 2, wy - 3, 5, wCol);
+    canvas_.drawFastHLine(wx - 4, wy - 6, 9, wCol);
+    canvas_.drawPixel(wx - 3, wy - 2, wCol);
+    canvas_.drawPixel(wx + 3, wy - 2, wCol);
+    canvas_.drawPixel(wx - 5, wy - 5, wCol);
+    canvas_.drawPixel(wx + 5, wy - 5, wCol);
+
+    char ipTxt[36];
+    if (staOn) {
+      snprintf(ipTxt, sizeof(ipTxt), "%s", wifiView.ip);
+    } else {
+      snprintf(ipTxt, sizeof(ipTxt), "AP %s", wifiView.ip);
+    }
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(staOn ? kColMint : kColSunny);
+    canvas_.setCursor(34 + slideX, 17);
+    canvas_.print(ipTxt);
+  } else {
+    // Wi-Fi off: show TF used / total capacity (e.g. 12G / 117G)
+    canvas_.fillCircle(23 + slideX, 21, 3, lib.isMounted() ? kColSky : kColCoral);
+    char infoTxt[48];
+    if (lib.isMounted()) {
+      const uint64_t totalG = lib.cardSizeMB() / 1024ULL;
+      if (lib.hasUsedSize()) {
+        const uint64_t usedM = lib.usedSizeMB();
+        if (usedM >= 10240ULL) {
+          snprintf(infoTxt, sizeof(infoTxt), "TF %lluG / %lluG",
+                   static_cast<unsigned long long>(usedM / 1024ULL),
+                   static_cast<unsigned long long>(totalG));
+        } else if (usedM >= 1024ULL) {
+          snprintf(infoTxt, sizeof(infoTxt), "TF %.1fG / %lluG",
+                   static_cast<double>(usedM) / 1024.0,
+                   static_cast<unsigned long long>(totalG));
+        } else {
+          snprintf(infoTxt, sizeof(infoTxt), "TF %lluM / %lluG",
+                   static_cast<unsigned long long>(usedM),
+                   static_cast<unsigned long long>(totalG));
+        }
+      } else {
+        snprintf(infoTxt, sizeof(infoTxt), "TF %lluG",
+                 static_cast<unsigned long long>(totalG));
+      }
+    } else {
+      snprintf(infoTxt, sizeof(infoTxt), "NO TF CARD");
+    }
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(kColTextSoft);
+    canvas_.setCursor(32 + slideX, 17);
+    canvas_.print(infoTxt);
+  }
 
   // Top-right volume + live mini-EQ pill
   const bool playing = (snap.status == PlaybackStatus::Playing && snap.trackCount > 0);
@@ -1059,7 +1211,7 @@ void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
                 static_cast<int16_t>(lroundf(homeCursorSpring_.value)),
                 TFT_WIDTH - 24, kCardH, 13, kColSky, homeCursorSpring_.velocity);
 
-  const char* titles[5] = {"正在播放", "音乐库", "音效空间", "循环模式", "系统信息"};
+  const char* titles[5] = {"正在播放", "音乐库", "音效空间", "循环模式", "系统设置"};
   char subs[5][44];
   snprintf(subs[0], sizeof(subs[0]), "%s",
            (snap.trackCount > 0 && snap.trackTitle != nullptr) ? snap.trackTitle : "暂未播放歌曲");
@@ -1067,9 +1219,7 @@ void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
            lib.isMounted() ? "浏览 TF 卡全部音乐" : "未检测到 TF 卡");
   snprintf(subs[2], sizeof(subs[2]), "当前: %s", audioEffectNameZh(snap.effect));
   snprintf(subs[3], sizeof(subs[3]), "当前: %s", playModeLabel(snap.playMode));
-  snprintf(subs[4], sizeof(subs[4]), "遮罩 %u%% · TF %lluGB",
-           static_cast<unsigned>(maskOpacityPct()),
-           static_cast<unsigned long long>(lib.cardSizeMB() / 1024ULL));
+  snprintf(subs[4], sizeof(subs[4]), "%s %s", ESPUNE_DEVICE_NAME, ESPUNE_FW_VERSION);
 
   for (uint8_t i = 0; i < 5; ++i) {
     const int16_t y = kListTop + i * kRowH;
@@ -1089,8 +1239,7 @@ void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
   canvas_.drawRoundRect(14, 292, TFT_WIDTH - 28, 22, 11, kColCardBorder);
   drawUtf8Centered("拧选 · 短按进 · 长按退", TFT_WIDTH / 2, 308, kColTextSoft);
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
 }
 
 void PlayerUI::renderBrowser(const char* currentDir, const SdBrowserItem* items,
@@ -1107,7 +1256,7 @@ void PlayerUI::renderBrowser(const char* currentDir, const SdBrowserItem* items,
   const char* dirLabel = (currentDir != nullptr && strcmp(currentDir, "/") != 0)
                              ? (strrchr(currentDir, '/') ? strrchr(currentDir, '/') + 1 : currentDir)
                              : "音乐库";
-  drawUtf8Clipped(dirLabel, 16 + slideX, 27, 150, kColTextMain);
+  drawUtf8Clipped(dirLabel, 16 + slideX, 27, 134, kColTextMain);
 
   char cntBuf[16];
   snprintf(cntBuf, sizeof(cntBuf), "%u/%u",
@@ -1125,8 +1274,7 @@ void PlayerUI::renderBrowser(const char* currentDir, const SdBrowserItem* items,
     canvas_.drawRoundRect(20, 110, TFT_WIDTH - 40, 80, 16, kColSky);
     drawUtf8Centered("此目录暂无支持歌曲", TFT_WIDTH / 2, 148, kColTextMain);
     drawUtf8Centered("长按旋钮返回上一级", TFT_WIDTH / 2, 174, kColTextSoft);
-    drawFloatingHud(dt);
-    finishFrame(t0);
+    finishFrame(t0, dt);
     return;
   }
 
@@ -1229,8 +1377,7 @@ void PlayerUI::renderBrowser(const char* currentDir, const SdBrowserItem* items,
     canvas_.fillRoundRect(TFT_WIDTH - 9, thumbY, 6, thumbH, 3, kColSky);
   }
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
 }
 
 void PlayerUI::renderPlayer(const PlayerSnapshot& snap, AudioCodecType codec,
@@ -1371,29 +1518,46 @@ void PlayerUI::renderPlayer(const PlayerSnapshot& snap, AudioCodecType codec,
   canvas_.fillCircle(knobX, barY + 4, 6, kColTextMain);
   canvas_.fillCircle(knobX, barY + 4, 3, theme);
 
-  // Timestamps + Dynamic-Themed Play/Pause Pill
+  // Bottom row: Left playback time | Center Play/Pause pill | Right live volume (symmetrical, borderless)
   char posStr[6];
-  char durStr[6];
   formatTime(snap.positionMs / 1000U, posStr);
-  formatTime(snap.durationMs / 1000U, durStr);
 
   canvas_.setTextSize(1);
   canvas_.setTextColor(kColTextSoft);
-  canvas_.setCursor(16 + slideX, 279);
+  canvas_.setCursor(16 + slideX, 282);
   canvas_.print(posStr);
-  canvas_.setCursor(TFT_WIDTH - 46 + slideX, 279);
-  canvas_.print(durStr);
 
   const bool isPlaying = (snap.status == PlaybackStatus::Playing);
-  canvas_.fillRoundRect(78 + slideX, 274, 84, 24, 12, themeDark);
-  canvas_.drawRoundRect(78 + slideX, 274, 84, 24, 12, isPlaying ? theme : kColCardBorder);
+  const int16_t pillX = (TFT_WIDTH - 84) / 2 + slideX;  // Exact center: 78..162
+  canvas_.fillRoundRect(pillX, 274, 84, 24, 12, themeDark);
+  canvas_.drawRoundRect(pillX, 274, 84, 24, 12, isPlaying ? theme : kColCardBorder);
   if (isPlaying) {
-    canvas_.fillTriangle(92 + slideX, 281, 92 + slideX, 291, 100 + slideX, 286, themeLight);
-    drawUtf8("播放中", 106 + slideX, 292, kColTextMain);
+    canvas_.fillTriangle(pillX + 14, 281, pillX + 14, 291, pillX + 22, 286, themeLight);
+    drawUtf8("播放中", pillX + 28, 292, kColTextMain);
   } else {
-    canvas_.fillRect(92 + slideX, 281, 3, 10, themeLight);
-    canvas_.fillRect(97 + slideX, 281, 3, 10, themeLight);
-    drawUtf8("已暂停", 106 + slideX, 292, kColTextSoft);
+    canvas_.fillRect(pillX + 14, 281, 3, 10, themeLight);
+    canvas_.fillRect(pillX + 19, 281, 3, 10, themeLight);
+    drawUtf8("已暂停", pillX + 28, 292, kColTextSoft);
+  }
+
+  // Right-aligned live volume (no enclosing box/pill, symmetrical with left timestamp)
+  {
+    char volStr[8];
+    snprintf(volStr, sizeof(volStr), "%u%%", static_cast<unsigned>(snap.volumePct));
+    const int16_t textW = static_cast<int16_t>(strlen(volStr) * 6U);
+    const int16_t iconW = 13;
+    const int16_t vx = (TFT_WIDTH - 16) - (iconW + textW) + slideX;
+    const uint16_t spkCol = (snap.volumePct == 0) ? kColTextMuted : themeLight;
+    // Minimalist speaker icon vertically centered at y = 285
+    canvas_.fillRect(vx, 284, 3, 4, spkCol);
+    canvas_.fillTriangle(vx + 3, 284, vx + 7, 281, vx + 7, 290, spkCol);
+    if (snap.volumePct > 0) {
+      canvas_.drawFastVLine(vx + 9, 284, 4, theme);
+    }
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(kColTextSoft);
+    canvas_.setCursor(vx + iconW, 282);
+    canvas_.print(volStr);
   }
 
   canvas_.setTextSize(1);
@@ -1401,8 +1565,7 @@ void PlayerUI::renderPlayer(const PlayerSnapshot& snap, AudioCodecType codec,
   canvas_.setCursor(28 + slideX, 306);
   canvas_.print("HOLD+TURN:SEEK   HOLD:MENU");
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
 }
 
 void PlayerUI::renderEffects(uint8_t cursor, AudioEffect activeEffect, const CoverArt* cover) {
@@ -1456,8 +1619,7 @@ void PlayerUI::renderEffects(uint8_t cursor, AudioEffect activeEffect, const Cov
     }
   }
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
 }
 
 void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
@@ -1471,56 +1633,54 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   blitBackground(cover, true);
   const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
 
-  drawUtf8("系统信息 & 设置", 16 + slideX, 27, kColTextMain);
+  drawUtf8("系统设置", 16 + slideX, 27, kColTextMain);
 
-  // Compact Hardware & Storage Overview Card (y = 36..98)
-  canvas_.fillRoundRect(14 + slideX, 36, TFT_WIDTH - 28, 62, 14, kColCard);
-  canvas_.drawRoundRect(14 + slideX, 36, TFT_WIDTH - 28, 62, 14, kColCardBorder);
+  // Compact Device Info & Storage Overview Card (y = 34..88)
+  canvas_.fillRoundRect(14 + slideX, 34, TFT_WIDTH - 28, 54, 13, kColCard);
+  canvas_.drawRoundRect(14 + slideX, 34, TFT_WIDTH - 28, 54, 13, kColCardBorder);
 
-  char sdLine[44];
+  char devLine[44];
+  snprintf(devLine, sizeof(devLine), "设备: %s  ·  %s", ESPUNE_DEVICE_NAME, ESPUNE_FW_VERSION);
+  drawUtf8Clipped(devLine, 24 + slideX, 54, 192, kColIce);
+
+  char hwLine[48];
   if (info.sdMounted) {
-    snprintf(sdLine, sizeof(sdLine), "TF: %s %lluGB @ %luMHz",
-             info.cardType != nullptr ? info.cardType : "SD",
+    snprintf(hwLine, sizeof(hwLine), "TF %lluGB · PSRAM %luMB",
              static_cast<unsigned long long>(info.cardSizeMB / 1024ULL),
-             static_cast<unsigned long>(info.sdFreqHz / 1000000UL));
+             static_cast<unsigned long>(info.psramTotalMB));
   } else {
-    snprintf(sdLine, sizeof(sdLine), "TF: 未检测到存储卡");
+    snprintf(hwLine, sizeof(hwLine), "TF 未挂载 · PSRAM %luMB",
+             static_cast<unsigned long>(info.psramTotalMB));
   }
-  drawUtf8Clipped(sdLine, 24 + slideX, 58, 192, kColIce);
+  drawUtf8Clipped(hwLine, 24 + slideX, 78, 192, kColMint);
 
-  char memLine[48];
-  snprintf(memLine, sizeof(memLine), "PSRAM %luMB · SRAM %luKB",
-           static_cast<unsigned long>(info.psramTotalMB),
-           static_cast<unsigned long>(info.freeHeapKB));
-  drawUtf8Clipped(memLine, 24 + slideX, 85, 192, kColMint);
-
-  // 4 Interactive Setting Pills (y = 104, 149, 194, 239)
-  constexpr int16_t kOptTop = 104;
-  constexpr int16_t kOptStep = 45;
-  constexpr int16_t kOptH = 39;
+  // 5 Interactive Setting Pills (y = 94, 132, 170, 208, 246)
+  constexpr int16_t kOptTop = 94;
+  constexpr int16_t kOptStep = 38;
+  constexpr int16_t kOptH = 33;
 
   sysCursorSpring_.setTarget(static_cast<float>(kOptTop + cursor * kOptStep));
   sysCursorSpring_.step(dt);
 
-  for (uint8_t i = 0; i < 4; ++i) {
+  for (uint8_t i = 0; i < 5; ++i) {
     if (i == cursor) continue;
     const int16_t y = kOptTop + i * kOptStep;
-    canvas_.fillRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 13, kColCard);
-    canvas_.drawRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 13, kColCardBorder);
+    canvas_.fillRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 11, kColCard);
+    canvas_.drawRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 11, kColCardBorder);
   }
 
   drawJellyPill(14 + slideX,
                 static_cast<int16_t>(lroundf(sysCursorSpring_.value)),
-                TFT_WIDTH - 28, kOptH, 13, kColSky, sysCursorSpring_.velocity);
+                TFT_WIDTH - 28, kOptH, 11, kColSky, sysCursorSpring_.velocity);
 
   char brightLabel[36];
   snprintf(brightLabel, sizeof(brightLabel), "屏幕亮度: %u%%",
            static_cast<unsigned>(userBrightnessPct_));
-  drawUtf8Centered(brightLabel, TFT_WIDTH / 2 + slideX, kOptTop + 20,
+  drawUtf8Centered(brightLabel, TFT_WIDTH / 2 + slideX, kOptTop + 17,
                    cursor == 0 ? kColTextMain : kColTextSoft);
   {
     const int16_t sx = 30 + slideX;
-    const int16_t sy = kOptTop + 29;
+    const int16_t sy = kOptTop + 25;
     const int16_t sw = TFT_WIDTH - 60;
     canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
     const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * userBrightnessPct_) / 100U);
@@ -1530,11 +1690,11 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   char maskLabel[40];
   snprintf(maskLabel, sizeof(maskLabel), "海报遮罩浓度: %u%%",
            static_cast<unsigned>(maskOpacityPct()));
-  drawUtf8Centered(maskLabel, TFT_WIDTH / 2 + slideX, kOptTop + kOptStep + 20,
+  drawUtf8Centered(maskLabel, TFT_WIDTH / 2 + slideX, kOptTop + kOptStep + 17,
                    cursor == 1 ? kColTextMain : kColTextSoft);
   {
     const int16_t sx = 30 + slideX;
-    const int16_t sy = kOptTop + kOptStep + 29;
+    const int16_t sy = kOptTop + kOptStep + 25;
     const int16_t sw = TFT_WIDTH - 60;
     canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
     const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * maskOpacityPct()) / 100U);
@@ -1549,18 +1709,27 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   } else {
     snprintf(bleLabel, sizeof(bleLabel), "蓝牙管理: 已关闭 (省电)");
   }
-  drawUtf8Centered(bleLabel, TFT_WIDTH / 2 + slideX, kOptTop + 2 * kOptStep + 25,
+  drawUtf8Centered(bleLabel, TFT_WIDTH / 2 + slideX, kOptTop + 2 * kOptStep + 22,
                    cursor == 2 ? kColTextMain : kColTextSoft);
 
-  drawUtf8Centered("重新挂载并扫描 TF 卡", TFT_WIDTH / 2 + slideX, kOptTop + 3 * kOptStep + 25,
+  char wifiLabel[44];
+  if (info.wifiEnabled) {
+    snprintf(wifiLabel, sizeof(wifiLabel), "Wi-Fi 管理: 已开启");
+  } else {
+    snprintf(wifiLabel, sizeof(wifiLabel), "Wi-Fi 管理: 已关闭 (%u已存)",
+             static_cast<unsigned>(info.wifiSavedCount));
+  }
+  drawUtf8Centered(wifiLabel, TFT_WIDTH / 2 + slideX, kOptTop + 3 * kOptStep + 22,
                    cursor == 3 ? kColTextMain : kColTextSoft);
+
+  drawUtf8Centered("重新挂载并扫描 TF 卡", TFT_WIDTH / 2 + slideX, kOptTop + 4 * kOptStep + 22,
+                   cursor == 4 ? kColTextMain : kColTextSoft);
 
   canvas_.fillRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCard);
   canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
   drawUtf8Centered("拧选 · 按住+拧调值", TFT_WIDTH / 2, 302, kColTextSoft);
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
 }
 
 void PlayerUI::renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDeviceView* devices,
@@ -1607,22 +1776,36 @@ void PlayerUI::renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDevice
              38 + slideX, y + 26, sel ? kColTextMain : kColTextSoft);
   }
 
-  // Rows 1..showDevs: Trusted / connected devices
+  // Rows 1..showDevs: Trusted / connected devices (with device name + MAC tail)
   for (uint8_t d = 0; d < showDevs; ++d) {
     const uint8_t rowIdx = static_cast<uint8_t>(d + 1U);
     const int16_t y = kListTop + rowIdx * kRowH;
     const bool sel = (cursor == rowIdx);
     const bool online = devices[d].connected;
+    const bool hasName = (devices[d].name[0] != '\0');
 
     canvas_.fillCircle(26 + slideX, y + kCardH / 2, 4, online ? kColMint : kColTextDim);
 
-    canvas_.setTextSize(1);
-    canvas_.setTextColor(sel ? kColTextMain : kColTextSoft);
-    canvas_.setCursor(38 + slideX, y + 10);
-    canvas_.print(devices[d].addr);
+    if (hasName) {
+      drawUtf8Clipped(devices[d].name, 38 + slideX, y + 18, 178,
+                      sel ? kColTextMain : kColTextSoft);
+      // Show last 5 chars of MAC (e.g. 7A:63) to disambiguate similar devices
+      const size_t addrLen = strlen(devices[d].addr);
+      const char* tail = (addrLen >= 5U) ? (devices[d].addr + addrLen - 5U) : devices[d].addr;
+      char subBuf[40];
+      snprintf(subBuf, sizeof(subBuf), "%s · %s · 短按删",
+               online ? "在线" : "已记住", tail);
+      drawUtf8Clipped(subBuf, 38 + slideX, y + 35, 178,
+                      online ? kColMint : (sel ? kColSunny : kColTextMuted));
+    } else {
+      canvas_.setTextSize(1);
+      canvas_.setTextColor(sel ? kColTextMain : kColTextSoft);
+      canvas_.setCursor(38 + slideX, y + 10);
+      canvas_.print(devices[d].addr);
 
-    drawUtf8(online ? "在线 · 短按删除" : "已记住 · 短按删除",
-             38 + slideX, y + 34, sel ? kColSunny : kColTextMuted);
+      drawUtf8(online ? "在线 · 短按删除" : "已记住 · 短按删除",
+               38 + slideX, y + 34, sel ? kColSunny : kColTextMuted);
+    }
   }
 
   if (showDevs == 0) {
@@ -1634,6 +1817,190 @@ void PlayerUI::renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDevice
   canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
   drawUtf8Centered("短按切换/删除 · 长按返回", TFT_WIDTH / 2, 302, kColTextSoft);
 
-  drawFloatingHud(dt);
-  finishFrame(t0);
+  finishFrame(t0, dt);
+}
+
+void PlayerUI::renderWifiManage(uint8_t cursor, bool wifiEnabled, const WifiTransferView& wifiView,
+                                const WifiSavedView* wifis, uint8_t count, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  drawUtf8("Wi-Fi 管理", 16 + slideX, 27, kColTextMain);
+
+  const uint8_t showNets = (count > 3U) ? 3U : count;
+  const uint8_t totalRows = static_cast<uint8_t>(2U + showNets);
+
+  constexpr int16_t kListTop = 44;
+  constexpr int16_t kRowH = 46;
+  constexpr int16_t kCardH = 40;
+
+  effectsCursorSpring_.setTarget(static_cast<float>(kListTop + (cursor % totalRows) * kRowH));
+  effectsCursorSpring_.step(dt);
+
+  for (uint8_t i = 0; i < totalRows; ++i) {
+    if (i == cursor) continue;
+    const int16_t y = kListTop + i * kRowH;
+    canvas_.fillRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCard);
+    canvas_.drawRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCardBorder);
+  }
+
+  drawJellyPill(12 + slideX,
+                static_cast<int16_t>(lroundf(effectsCursorSpring_.value)),
+                TFT_WIDTH - 24, kCardH, 12, kColSky, effectsCursorSpring_.velocity);
+
+  const bool staConnected = wifiEnabled && (wifiView.mode == WifiTransferMode::StaReady);
+  const bool apRunning = wifiEnabled && (wifiView.mode == WifiTransferMode::ApReady);
+
+  // Row 0: Independent Wi-Fi Power Switch (clean status only, no duplicate IP)
+  {
+    const bool sel = (cursor == 0);
+    const int16_t y = kListTop;
+    canvas_.fillCircle(26 + slideX, y + kCardH / 2, 5, wifiEnabled ? kColMint : kColTextDim);
+    drawUtf8(wifiEnabled ? "Wi-Fi 开关: 已开启" : "Wi-Fi 开关: 已关闭 (省电)",
+             38 + slideX, y + 26, sel ? kColTextMain : kColTextSoft);
+  }
+
+  // Row 1: Explicit AP Hotspot Mode (separated from router Wi-Fi)
+  {
+    const bool sel = (cursor == 1);
+    const int16_t y = kListTop + kRowH;
+    canvas_.fillCircle(26 + slideX, y + kCardH / 2, 4, apRunning ? kColSunny : kColTextDim);
+    drawUtf8Clipped(apRunning ? "热点 AP: Espune-WiFi (已开)" : "开启热点 AP (配网/直连)",
+                    38 + slideX, y + 18, 184, sel ? kColTextMain : kColTextSoft);
+    char apSub[44];
+    snprintf(apSub, sizeof(apSub), "%s",
+             apRunning ? "http://192.168.4.1" : "短按开启热点 · 192.168.4.1");
+    drawUtf8Clipped(apSub, 38 + slideX, y + 35, 184,
+                    apRunning ? kColSunny : (sel ? kColIce : kColTextMuted));
+  }
+
+  // Rows 2..showNets+1: Saved Wi-Fi routers (short press -> Connect / Delete)
+  for (uint8_t w = 0; w < showNets; ++w) {
+    const uint8_t rowIdx = static_cast<uint8_t>(w + 2U);
+    const int16_t y = kListTop + rowIdx * kRowH;
+    const bool sel = (cursor == rowIdx);
+    const bool isOnline = staConnected && (strcmp(wifiView.ssid, wifis[w].ssid) == 0);
+
+    canvas_.fillCircle(26 + slideX, y + kCardH / 2, 4, isOnline ? kColMint : kColTextDim);
+    drawUtf8Clipped(wifis[w].ssid, 38 + slideX, y + 18, 174, sel ? kColTextMain : kColTextSoft);
+
+    char subBuf[48];
+    if (isOnline) {
+      snprintf(subBuf, sizeof(subBuf), "已连接 %s", wifiView.ip);
+    } else {
+      snprintf(subBuf, sizeof(subBuf), "已保存 · 短按连接/删");
+    }
+    drawUtf8Clipped(subBuf, 38 + slideX, y + 35, 174,
+                    isOnline ? kColMint : (sel ? kColSunny : kColTextMuted));
+  }
+
+  if (showNets == 0) {
+    drawUtf8Centered("暂无已保存路由器", TFT_WIDTH / 2 + slideX, 174, kColTextMuted);
+    drawUtf8Centered("可通过蓝牙配网或热点网页配网", TFT_WIDTH / 2 + slideX, 198, kColTextMuted);
+  }
+
+  canvas_.fillRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCard);
+  canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
+  drawUtf8Centered("短按开关/连接 · 长按返回", TFT_WIDTH / 2, 302, kColTextSoft);
+
+  finishFrame(t0, dt);
+}
+
+void PlayerUI::renderWifiBusyScreen(const WifiTransferView& view, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+
+  blitBackground(cover, true);
+
+  // Darken full screen cleanly so user immediately sees the device is busy transferring
+  uint16_t* buf = canvas_.buffer();
+  if (buf != nullptr) {
+    constexpr size_t kTotal = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT;
+    for (size_t i = 0; i < kTotal; ++i) {
+      buf[i] = (buf[i] & 0xF7DE) >> 1;
+    }
+  }
+
+  const bool isUpload = (view.rxKBps > 0 || strncmp(view.activity, "上传", 6) == 0);
+  const uint16_t accent = isUpload ? kColSky : kColMint;
+
+  // Centered transfer card
+  constexpr int16_t cx = 18;
+  constexpr int16_t cy = 58;
+  constexpr int16_t cw = TFT_WIDTH - 36;
+  constexpr int16_t ch = 204;
+  canvas_.fillRoundRect(cx, cy, cw, ch, 20, kColCard);
+  canvas_.drawRoundRect(cx, cy, cw, ch, 20, accent);
+  canvas_.drawRoundRect(cx + 1, cy + 1, cw - 2, ch - 2, 19, kColCardBorder);
+
+  // Large transfer direction icon badge
+  const int16_t ix = TFT_WIDTH / 2;
+  const int16_t iy = cy + 36;
+  canvas_.fillCircle(ix, iy, 20, kColBgDeep);
+  canvas_.drawCircle(ix, iy, 20, accent);
+  if (isUpload) {
+    // Down arrow ↓ (receiving into ESP32)
+    canvas_.fillRect(ix - 2, iy - 10, 5, 13, accent);
+    canvas_.fillTriangle(ix - 8, iy + 2, ix + 8, iy + 2, ix, iy + 11, accent);
+  } else {
+    // Up arrow ↑ (reading from ESP32)
+    canvas_.fillRect(ix - 2, iy - 3, 5, 13, accent);
+    canvas_.fillTriangle(ix - 8, iy - 2, ix + 8, iy - 2, ix, iy - 11, accent);
+  }
+
+  drawUtf8Centered(isUpload ? "Wi-Fi 传歌中..." : "Wi-Fi 读取中...",
+                   TFT_WIDTH / 2, cy + 80, kColTextMain);
+
+  // File name / activity
+  drawUtf8Clipped(view.activity, cx + 16, cy + 108, cw - 32, kColIce);
+
+  // Live speed readout (KB/s or MB/s)
+  const uint16_t kb = isUpload ? view.rxKBps : view.txKBps;
+  char spdBuf[28];
+  if (kb >= 1024U) {
+    snprintf(spdBuf, sizeof(spdBuf), "%.1f MB/s", static_cast<double>(kb) / 1024.0);
+  } else if (kb > 0U) {
+    snprintf(spdBuf, sizeof(spdBuf), "%u KB/s", static_cast<unsigned>(kb));
+  } else {
+    snprintf(spdBuf, sizeof(spdBuf), "传输中...");
+  }
+  drawUtf8Centered(spdBuf, TFT_WIDTH / 2, cy + 136, accent);
+
+  // Progress bar
+  constexpr int16_t bx = cx + 18;
+  constexpr int16_t by = cy + 152;
+  constexpr int16_t bw = cw - 36;
+  constexpr int16_t bh = 10;
+  canvas_.fillRoundRect(bx, by, bw, bh, 5, kColBgDeep);
+  const uint8_t pct = (view.uploadPct > 100U) ? 100U : view.uploadPct;
+  const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(bw) * pct) / 100U);
+  if (fw > 0) {
+    canvas_.fillRoundRect(bx, by, (fw < 10) ? 10 : fw, bh, 5, accent);
+  }
+
+  char pctBuf[16];
+  snprintf(pctBuf, sizeof(pctBuf), "%u%%", static_cast<unsigned>(pct));
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColTextSoft);
+  const int16_t pw = static_cast<int16_t>(strlen(pctBuf) * 6);
+  canvas_.setCursor((TFT_WIDTH - pw) / 2, by + 16);
+  canvas_.print(pctBuf);
+
+  drawUtf8Centered("已暂停播放 · 全速传输中", TFT_WIDTH / 2, 294, kColTextMuted);
+
+  // Push directly without top-bar badges or modals
+  const uint32_t pushStartUs = micros();
+  canvas_.pushToDisplay(display_);
+  const uint32_t endUs = micros();
+  perfAccumDrawUs_ += (pushStartUs - t0);
+  perfAccumPushUs_ += (endUs - pushStartUs);
+  ++perfFrames_;
 }

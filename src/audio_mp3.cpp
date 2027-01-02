@@ -247,6 +247,28 @@ Mp3FileAudioSource::Mp3FileAudioSource(SdMusicLibrary& library)
 
 Mp3FileAudioSource::~Mp3FileAudioSource() {
   stop();
+  if (vorbisAllocBuf_ != nullptr) {
+    free(vorbisAllocBuf_);
+    vorbisAllocBuf_ = nullptr;
+  }
+  if (inBuf_ != nullptr) {
+    free(inBuf_);
+    inBuf_ = nullptr;
+  }
+  if (decodedPcm_ != nullptr) {
+    free(decodedPcm_);
+    decodedPcm_ = nullptr;
+  }
+}
+
+bool Mp3FileAudioSource::ensureBuffers() {
+  if (inBuf_ == nullptr) {
+    inBuf_ = static_cast<uint8_t*>(allocCodecBuf(kInBufSize));
+  }
+  if (decodedPcm_ == nullptr) {
+    decodedPcm_ = static_cast<int16_t*>(allocCodecBuf(kMaxDecodedSamples * sizeof(int16_t)));
+  }
+  return (inBuf_ != nullptr && decodedPcm_ != nullptr);
 }
 
 void Mp3FileAudioSource::closeAllDecoders() {
@@ -553,7 +575,19 @@ bool Mp3FileAudioSource::openOggTrack(uint16_t index) {
 
   String vfsPath = String("/sd") + entry->fullPath;
   int err = 0;
-  stb_vorbis* v = stb_vorbis_open_filename(vfsPath.c_str(), &err, nullptr);
+  // Use a PSRAM arena for stb_vorbis so OGG decoding consumes 0 bytes of precious internal DRAM!
+  constexpr int kVorbisArenaBytes = 320 * 1024;
+  if (vorbisAllocBuf_ == nullptr && psramFound()) {
+    vorbisAllocBuf_ = static_cast<uint8_t*>(ps_malloc(kVorbisArenaBytes));
+  }
+  stb_vorbis_alloc alloc{};
+  stb_vorbis_alloc* allocPtr = nullptr;
+  if (vorbisAllocBuf_ != nullptr) {
+    alloc.alloc_buffer = reinterpret_cast<char*>(vorbisAllocBuf_);
+    alloc.alloc_buffer_length_in_bytes = kVorbisArenaBytes;
+    allocPtr = &alloc;
+  }
+  stb_vorbis* v = stb_vorbis_open_filename(vfsPath.c_str(), &err, allocPtr);
   if (v == nullptr) {
     return false;
   }
@@ -754,6 +788,9 @@ bool Mp3FileAudioSource::openM4aTrack(uint16_t index) {
 }
 
 bool Mp3FileAudioSource::openTrack(uint16_t index) {
+  if (!ensureBuffers()) {
+    return false;
+  }
   library_.lock();
   const SdTrackEntry* entry = library_.trackAt(index);
   if (entry == nullptr) {
@@ -1044,7 +1081,7 @@ size_t Mp3FileAudioSource::readWavFrames(int16_t* stereoOut, size_t maxFrames) {
   }
 
   // 24-bit signed little-endian PCM WAV -> 16-bit stereo
-  const size_t maxRawFrames = sizeof(inBuf_) / bytesPerFrame;
+  const size_t maxRawFrames = kInBufSize / bytesPerFrame;
   if (framesToRead > maxRawFrames) framesToRead = maxRawFrames;
   library_.lock();
   const size_t nBytes = file_.read(inBuf_, framesToRead * bytesPerFrame);
@@ -1226,7 +1263,7 @@ size_t Mp3FileAudioSource::readAiffFrames(int16_t* stereoOut, size_t maxFrames) 
   const size_t bytesPerFrame = static_cast<size_t>(wavChannels_) * bytesPerSample;
   const size_t availFrames = wavDataRemaining_ / bytesPerFrame;
   size_t framesToRead = (maxFrames < availFrames) ? maxFrames : availFrames;
-  const size_t maxRawFrames = sizeof(inBuf_) / bytesPerFrame;
+  const size_t maxRawFrames = kInBufSize / bytesPerFrame;
   if (framesToRead > maxRawFrames) framesToRead = maxRawFrames;
   if (framesToRead == 0) {
     wavDataRemaining_ = 0;

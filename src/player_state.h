@@ -26,6 +26,8 @@ inline const char* playModeLabel(PlayMode mode) {
 
 enum class CommandType : uint8_t {
   TogglePlayPause,
+  Pause,
+  Resume,
   NextTrack,
   PrevTrack,
   RestartTrack,

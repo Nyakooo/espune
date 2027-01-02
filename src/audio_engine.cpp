@@ -119,9 +119,8 @@ bool AudioEngine::begin(uint8_t initialVolumePct, uint16_t startIndex,
   if (!source_.openTrack(trackIndex_)) {
     return false;
   }
-  if (initialSeekMs > 0) {
-    source_.seekToMs(initialSeekMs);
-  }
+  // Defer initial seek to audioTask (16 KB stack) so OGG Vorbis inverse_mdct never overflows loopTask!
+  pendingInitialSeekMs_ = initialSeekMs;
 
   cmdQueue_ = xQueueCreate(16, sizeof(PlayerCommand));
   if (cmdQueue_ == nullptr) {
@@ -200,6 +199,20 @@ void AudioEngine::applyCommand(const PlayerCommand& cmd) {
       status_ = (status_ == PlaybackStatus::Playing) ? PlaybackStatus::Paused
                                                      : PlaybackStatus::Playing;
       ++stateSeq_;
+      break;
+
+    case CommandType::Pause:
+      if (status_ != PlaybackStatus::Paused) {
+        status_ = PlaybackStatus::Paused;
+        ++stateSeq_;
+      }
+      break;
+
+    case CommandType::Resume:
+      if (status_ != PlaybackStatus::Playing) {
+        status_ = PlaybackStatus::Playing;
+        ++stateSeq_;
+      }
       break;
 
     case CommandType::SelectTrack:
@@ -396,6 +409,11 @@ void AudioEngine::taskEntry(void* arg) {
 }
 
 void AudioEngine::audioTaskLoop() {
+  if (pendingInitialSeekMs_ > 0) {
+    source_.seekToMs(pendingInitialSeekMs_);
+    pendingInitialSeekMs_ = 0;
+    publishSnapshot();
+  }
   for (;;) {
     drainCommands();
 

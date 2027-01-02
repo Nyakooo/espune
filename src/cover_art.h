@@ -2,6 +2,12 @@
 
 #include <stdint.h>
 
+struct CoverRawData {
+  uint8_t* data = nullptr;  // Caller must free() when non-null
+  uint32_t length = 0;
+  char mime[24] = "image/jpeg";
+};
+
 class CoverArt {
  public:
   static constexpr uint16_t kSize = 160;
@@ -9,9 +15,15 @@ class CoverArt {
   CoverArt();
   ~CoverArt();
 
-  // Tries: 1) <song>.jpg/.jpeg, 2) folder cover.jpg/folder.jpg, 3) embedded MP3 ID3v2 APIC JPEG
+  // Tries: 1) <song>.jpg/.jpeg/.png, 2) folder cover/folder/front/album .jpg/.png,
+  //        3) embedded MP3 ID3v2 APIC JPEG/PNG, 4) embedded FLAC PICTURE JPEG/PNG
   bool loadForAudioPath(const char* audioPath);
   void clear();
+
+  // Extracts raw JPEG/PNG bytes for Wi-Fi / BLE transfer (caller must free out.data).
+  // Caller should hold SD library lock when calling from concurrent tasks.
+  static bool extractRawCover(const char* audioPath, CoverRawData& out,
+                              uint32_t maxBytes = 4096U * 1024U);
 
   bool hasCover() const { return hasCover_; }
   uint32_t revision() const { return revision_; }
@@ -23,8 +35,10 @@ class CoverArt {
 
  private:
   bool decodeJpegFile(const char* jpgPath);
-  bool decodeEmbeddedMp3Cover(const char* mp3Path);
+  bool decodePngFile(const char* pngPath);
+  bool decodeRawBuffer(const uint8_t* data, uint32_t len, const char* mime);
   bool decodeJpegBuffer(const uint8_t* data, uint32_t len);
+  bool decodePngBuffer(const uint8_t* data, uint32_t len);
   void prepareTargetBuffer();
   void extractAccentColor();
 

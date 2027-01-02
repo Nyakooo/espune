@@ -191,7 +191,7 @@ class St7789Dma {
     }
   }
 
-  static constexpr int16_t kStripLines = 32;
+  static constexpr int16_t kStripLines = 16;
   spi_device_handle_t dev_ = nullptr;
   uint16_t* dmaBuf_[2] = {nullptr, nullptr};
   uint8_t brightnessPct_ = 100;

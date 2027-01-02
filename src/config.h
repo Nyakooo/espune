@@ -3,6 +3,14 @@
 #include <Arduino.h>
 #include <SPI.h>
 
+#ifndef ESPUNE_DEVICE_NAME
+#define ESPUNE_DEVICE_NAME "Espune"
+#endif
+
+#ifndef ESPUNE_FW_VERSION
+#define ESPUNE_FW_VERSION "v1.0.0"
+#endif
+
 // ST7789 Display (verified hardware SPI wiring)
 #ifndef TFT_SCLK
 #define TFT_SCLK 12
@@ -141,7 +149,7 @@
 #endif
 
 #ifndef EC11_KEY_LONG_PRESS_MS
-#define EC11_KEY_LONG_PRESS_MS 500UL
+#define EC11_KEY_LONG_PRESS_MS 380UL
 #endif
 
 // TF Card (HW-125 module on dedicated HSPI, separate from ST7789 SPI)

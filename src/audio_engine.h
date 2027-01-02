@@ -56,6 +56,7 @@ class AudioEngine {
   uint32_t stateSeq_ = 0;
   float currentGain_ = 0.0f;
   bool pendingTrackOpen_ = false;
+  uint32_t pendingInitialSeekMs_ = 0;
   float barLevels_[VISUALIZER_BARS]{};
   float goertzelCoeffs_[VISUALIZER_BARS]{};
   int16_t pcmBuf_[AUDIO_FRAMES_PER_CHUNK * 2]{};

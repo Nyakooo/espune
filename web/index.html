@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#071220" />
+  <meta name="theme-color" content="#08090c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Espune 蓝牙控制台</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20270102c" />
 </head>
 <body>
   <div class="app-shell">
@@ -26,6 +26,14 @@
         <span class="status-dot"></span>
         <span id="deskConnectLabel">连接蓝牙</span>
       </button>
+
+      <div id="deskNetBadge" class="net-rate-pill" title="实时传输速率（↑读取 / ↓写入）">
+        <svg class="net-arrows" width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <path class="arrow-up" d="M5 13V3M5 3L2.5 5.5M5 3L7.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path class="arrow-dn" d="M11 3V13M11 13L8.5 10.5M11 13L13.5 10.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span id="deskNetRate">0 KB/s</span>
+      </div>
 
       <div class="side-divider"></div>
 
@@ -57,6 +65,15 @@
           </svg>
           <span>音效与设备</span>
         </button>
+        <button class="side-nav-btn" data-work="wifi" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+            <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+            <line x1="12" y1="20" x2="12.01" y2="20"></line>
+          </svg>
+          <span>Wi-Fi 传歌</span>
+        </button>
       </nav>
 
       <div class="side-divider"></div>
@@ -84,10 +101,19 @@
             <div class="brand-sub" id="subStatus">HiFi 蓝牙控制台</div>
           </div>
         </div>
-        <button id="connectBtn" class="connect-btn" type="button">
-          <span class="status-dot"></span>
-          <span id="connectLabel">连接蓝牙</span>
-        </button>
+        <div class="topbar-actions">
+          <div id="mobNetBadge" class="net-rate-pill compact" title="实时传输速率（↑读取 / ↓写入）">
+            <svg class="net-arrows" width="13" height="13" viewBox="0 0 16 16" fill="none">
+              <path class="arrow-up" d="M5 13V3M5 3L2.5 5.5M5 3L7.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path class="arrow-dn" d="M11 3V13M11 13L8.5 10.5M11 13L13.5 10.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span id="mobNetRate">0 KB/s</span>
+          </div>
+          <button id="connectBtn" class="connect-btn" type="button">
+            <span class="status-dot"></span>
+            <span id="connectLabel">连接蓝牙</span>
+          </button>
+        </div>
       </header>
 
       <!-- Compatibility / Auth Banner -->
@@ -107,10 +133,13 @@
               </div>
 
               <div class="hero-stage">
-                <div id="orbBadge" class="disc-stage" aria-hidden="true">
-                  <div class="disc-ring"></div>
-                  <div class="disc-bars">
-                    <span></span><span></span><span></span><span></span>
+                <div id="orbBadge" class="vinyl-stage" aria-hidden="true">
+                  <div class="vinyl-disc">
+                    <div class="vinyl-sheen"></div>
+                    <div class="vinyl-label">
+                      <img id="coverImg" class="vinyl-cover" alt="" />
+                      <div class="vinyl-spindle"></div>
+                    </div>
                   </div>
                 </div>
                 <div class="track-info">
@@ -188,6 +217,7 @@
             <button class="tablet-tab active" data-work="search" type="button">全局搜索</button>
             <button class="tablet-tab" data-work="library" type="button">文件夹曲库</button>
             <button class="tablet-tab" data-work="dsp" type="button">音效与设备</button>
+            <button class="tablet-tab" data-work="wifi" type="button">Wi-Fi 传歌</button>
           </div>
 
           <!-- Panel: Global Search -->
@@ -226,7 +256,11 @@
               <div id="breadcrumb" class="breadcrumb">
                 <button class="crumb-btn current" type="button">根目录</button>
               </div>
-              <button id="refreshDirBtn" class="mini-btn" type="button">刷新</button>
+              <div class="file-ops">
+                <button id="dirSelectAllBtn" class="mini-btn" type="button">全选</button>
+                <button id="dirBatchDelBtn" class="mini-btn danger" type="button" style="display: none;">批量删除 (0)</button>
+                <button id="refreshDirBtn" class="mini-btn" type="button">刷新</button>
+              </div>
             </div>
             <div id="dirList" class="list-wrap">
               <div class="empty-state">连接 Espune 后即可浏览 TF 卡文件夹</div>
@@ -289,6 +323,65 @@
                 <input id="maskSlider" type="range" min="20" max="90" step="5" value="63" />
               </div>
             </div>
+
+            <div class="card" style="display: flex; flex-direction: column; gap: 10px;">
+              <div class="slider-header">
+                <span>本机名称（显示在 ESP32 蓝牙设备列表）</span>
+              </div>
+              <div class="wifi-bar">
+                <input id="clientNameInput" class="wifi-input" type="text" maxlength="24" placeholder="如：我的手机 / 客厅电脑" />
+                <button id="saveClientNameBtn" class="mini-btn" type="button">保存并同步</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Panel: Wi-Fi File Manager (Dual-Mode Extension) -->
+          <section id="panel-wifi" class="panel">
+            <div class="card" style="display: flex; flex-direction: column; gap: 12px;">
+              <div class="section-header">
+                <span class="section-title" style="font-size: 15.5px;">Wi-Fi 无线文件管理</span>
+                <span id="wifiStoragePill" class="pill">未连接</span>
+              </div>
+              <div class="wifi-bar">
+                <input id="wifiBaseInput" class="wifi-input" type="text" placeholder="输入 ESP32 屏幕上的地址，如 http://192.168.8.100" />
+                <button id="wifiConnectBtn" class="mini-btn" type="button">连接 Wi-Fi</button>
+                <button id="wifiRemoteToggleBtn" class="mini-btn" type="button" style="display: none;">蓝牙开启 Wi-Fi</button>
+                <button id="wifiOpenNativeBtn" class="mini-btn" type="button" title="直接打开设备内置页面">设备直连页</button>
+                <button id="wifiSetupToggleBtn" class="mini-btn" type="button">配网</button>
+              </div>
+              <div id="wifiHint" class="banner" style="margin-bottom: 0;"></div>
+              <div id="wifiSetupBox" class="wifi-bar" style="display: none; padding-top: 6px; border-top: 1px solid var(--border);">
+                <input id="wifiSsidIn" class="wifi-input" type="text" placeholder="家里 2.4G Wi-Fi 名称" />
+                <input id="wifiPassIn" class="wifi-input" type="password" placeholder="Wi-Fi 密码" />
+                <button id="wifiSaveCredsBtn" class="mini-btn" type="button">保存并重连</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div id="wifiDropZone" class="drop-zone">
+                点击选择或拖拽多个文件到这里上传到当前 TF 卡目录<br />
+                <span style="font-size: 11.5px; color: var(--text-muted);">支持 FLAC / MP3 / WAV / OGG / M4A / LRC / JPG 等任意文件</span>
+                <input id="wifiFileInput" type="file" multiple style="display: none;" />
+              </div>
+              <div id="wifiProgWrap" class="upload-prog"><div id="wifiProgBar"></div></div>
+              <div id="wifiUpText" class="toolbar-row" style="margin-top: 8px;"></div>
+            </div>
+
+            <div class="toolbar-row">
+              <div id="wifiCrumbs" class="breadcrumb">
+                <button class="crumb-btn current" type="button">根目录</button>
+              </div>
+              <div class="file-ops">
+                <button id="wifiSelectAllBtn" class="mini-btn" type="button">全选</button>
+                <button id="wifiBatchDelBtn" class="mini-btn danger" type="button" style="display: none;">批量删除 (0)</button>
+                <button id="wifiMkdirBtn" class="mini-btn" type="button">+ 新建目录</button>
+                <button id="wifiRefreshBtn" class="mini-btn" type="button">刷新</button>
+              </div>
+            </div>
+
+            <div id="wifiFileList" class="list-wrap">
+              <div class="empty-state">在 ESP32「系统设置 → Wi-Fi 管理」中开启 Wi-Fi（或连上蓝牙后点「蓝牙开启 Wi-Fi」）<br />然后填入屏幕显示的局域网地址即可上传、下载、删改文件</div>
+            </div>
           </section>
         </div>
       </div>
@@ -331,11 +424,20 @@
       </svg>
       <span>音效</span>
     </button>
+    <button class="nav-item" data-tab="wifi" type="button">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+        <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+        <line x1="12" y1="20" x2="12.01" y2="20"></line>
+      </svg>
+      <span>传歌</span>
+    </button>
   </nav>
 
   <div id="toast" class="toast"></div>
 
   <script src="pinyin.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=20270102c"></script>
 </body>
 </html>

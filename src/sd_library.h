@@ -84,6 +84,12 @@ class SdMusicLibrary {
   uint8_t lastDiagR1() const { return lastDiagR1_; }
   const char* cardTypeName() const;
   uint64_t cardSizeMB() const { return cardSizeMB_; }
+  uint64_t usedSizeMB() const { return usedSizeMB_; }
+  bool hasUsedSize() const { return hasUsedSize_; }
+  void refreshUsedSizeAsync();
+  bool deletePath(const char* path);
+  bool renamePath(const char* fromPath, const char* toPath);
+  bool copyPath(const char* fromPath, const char* toPath);
   bool usingPsram() const { return usingPsram_; }
 
   // Current browsed directory
@@ -120,6 +126,9 @@ class SdMusicLibrary {
   uint8_t lastDiagR1_ = 0xFF;
   uint8_t cardType_ = CARD_NONE;
   uint64_t cardSizeMB_ = 0;
+  volatile uint64_t usedSizeMB_ = 0;
+  volatile bool hasUsedSize_ = false;
+  volatile bool usedScanRunning_ = false;
   bool usingPsram_ = false;
 
   String currentDir_ = "/";

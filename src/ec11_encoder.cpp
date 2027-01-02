@@ -146,7 +146,7 @@ Ec11PollResult Ec11Encoder::poll(uint32_t nowMs) {
   }
 
   if (!stableKey_ && !usedAsPushTurn_) {
-    const uint32_t repeatIntervalMs = longPressMs_ + 100UL;  // 600ms steady repeat (100ms faster than 700ms)
+    const uint32_t repeatIntervalMs = 460UL;  // Snappy yet controllable step-back cadence
     if (!longPressFired_ && (nowMs - pressStartMs_) >= longPressMs_) {
       longPressFired_ = true;
       lastLongRepeatMs_ = nowMs;

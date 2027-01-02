@@ -22,10 +22,13 @@ float sanitize(float v) {
 
 float* allocFloats(size_t count) {
   const size_t bytes = count * sizeof(float);
-  // Keep DSP delay lines in fast internal SRAM so Core 1 never fights Core 0 for OPI PSRAM
-  float* p = static_cast<float*>(malloc(bytes));
-  if (p == nullptr && psramFound()) {
+  // Place DSP delay lines in 8 MB OPI PSRAM so internal DRAM stays roomy for BLE + Wi-Fi + I2S DMA
+  float* p = nullptr;
+  if (psramFound()) {
     p = static_cast<float*>(ps_malloc(bytes));
+  }
+  if (p == nullptr) {
+    p = static_cast<float*>(malloc(bytes));
   }
   if (p != nullptr) {
     memset(p, 0, bytes);

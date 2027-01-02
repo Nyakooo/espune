@@ -1,5 +1,6 @@
 #include "sd_library.h"
 
+#include <Preferences.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -361,6 +362,16 @@ bool SdMusicLibrary::mount() {
   lastDiagR1_ = 0x01;
   mounted_ = true;
   status_ = SdStatus::Ready;
+  {
+    Preferences p;
+    if (p.begin("espune_sd", true)) {
+      if (p.isKey("used_mb")) {
+        usedSizeMB_ = p.getULong64("used_mb", 0ULL);
+        hasUsedSize_ = true;
+      }
+      p.end();
+    }
+  }
   return true;
 }
 
@@ -711,4 +722,219 @@ File SdMusicLibrary::openFile(uint16_t index) const {
     return File();
   }
   return SD.open(tracks_[index].fullPath, FILE_READ);
+}
+
+void SdMusicLibrary::refreshUsedSizeAsync() {
+  if (!mounted_ || usedScanRunning_) return;
+  usedScanRunning_ = true;
+  xTaskCreatePinnedToCore(
+      [](void* arg) {
+        auto* self = static_cast<SdMusicLibrary*>(arg);
+        const uint32_t t0 = millis();
+        self->lock();
+        const uint64_t usedBytes = SD.usedBytes();
+        self->unlock();
+        const uint64_t mb = usedBytes / (1024ULL * 1024ULL);
+        self->usedSizeMB_ = mb;
+        self->hasUsedSize_ = true;
+        {
+          Preferences p;
+          if (p.begin("espune_sd", false)) {
+            p.putULong64("used_mb", mb);
+            p.end();
+          }
+        }
+        Serial.printf("[SD] Exact used space: %llu MB (%.2f GB) in %lu ms\n",
+                      static_cast<unsigned long long>(mb),
+                      static_cast<double>(mb) / 1024.0,
+                      static_cast<unsigned long>(millis() - t0));
+        self->usedScanRunning_ = false;
+        vTaskDelete(nullptr);
+      },
+      "sd_used", 4096, this, 1, nullptr, 0);
+}
+
+namespace {
+
+bool deleteSdRecursiveLocked(const String& path) {
+  if (path.isEmpty() || path == "/") return false;
+  File f = SD.open(path.c_str());
+  if (!f) return false;
+  if (!f.isDirectory()) {
+    f.close();
+    return SD.remove(path.c_str());
+  }
+  std::vector<String> children;
+  while (true) {
+    File entry = f.openNextFile();
+    if (!entry) break;
+    const char* rawName = entry.name();
+    const char* slash = strrchr(rawName, '/');
+    const char* leaf = (slash != nullptr) ? (slash + 1) : rawName;
+    if (leaf[0] != '\0') {
+      children.push_back(path + "/" + leaf);
+    }
+    entry.close();
+  }
+  f.close();
+  for (const auto& ch : children) {
+    deleteSdRecursiveLocked(ch);
+  }
+  return SD.rmdir(path.c_str());
+}
+
+}  // namespace
+
+bool SdMusicLibrary::deletePath(const char* path) {
+  if (!mounted_ || path == nullptr || path[0] != '/' || strcmp(path, "/") == 0) {
+    return false;
+  }
+  String clean(path);
+  clean.replace("..", "");
+  while (clean.length() > 1 && clean.endsWith("/")) {
+    clean.remove(clean.length() - 1);
+  }
+  if (clean.length() <= 1) return false;
+
+  lock();
+  const bool ok = deleteSdRecursiveLocked(clean);
+  unlock();
+  if (ok) {
+    refreshUsedSizeAsync();
+  }
+  return ok;
+}
+
+bool SdMusicLibrary::renamePath(const char* fromPath, const char* toPath) {
+  if (!mounted_ || fromPath == nullptr || toPath == nullptr ||
+      fromPath[0] != '/' || toPath[0] != '/' ||
+      strcmp(fromPath, "/") == 0 || strcmp(toPath, "/") == 0) {
+    return false;
+  }
+  String src(fromPath);
+  String dst(toPath);
+  src.replace("..", "");
+  dst.replace("..", "");
+  while (src.length() > 1 && src.endsWith("/")) src.remove(src.length() - 1);
+  while (dst.length() > 1 && dst.endsWith("/")) dst.remove(dst.length() - 1);
+  if (src.length() <= 1 || dst.length() <= 1 || src == dst) return false;
+
+  lock();
+  const bool ok = SD.rename(src.c_str(), dst.c_str());
+  unlock();
+  return ok;
+}
+
+namespace {
+
+bool copyFileChunked(const SdMusicLibrary& lib, const String& src, const String& dst) {
+  lib.lock();
+  File in = SD.open(src.c_str(), FILE_READ);
+  if (!in || in.isDirectory()) {
+    if (in) in.close();
+    lib.unlock();
+    return false;
+  }
+  if (SD.exists(dst.c_str())) {
+    SD.remove(dst.c_str());
+  }
+  File out = SD.open(dst.c_str(), FILE_WRITE);
+  if (!out) {
+    in.close();
+    lib.unlock();
+    return false;
+  }
+  lib.unlock();
+
+  uint8_t* buf = static_cast<uint8_t*>(psramFound() ? ps_malloc(4096) : malloc(4096));
+  if (buf == nullptr) {
+    lib.lock();
+    in.close();
+    out.close();
+    lib.unlock();
+    return false;
+  }
+
+  bool ok = true;
+  while (true) {
+    lib.lock();
+    const size_t n = in.read(buf, 4096);
+    if (n > 0) {
+      if (out.write(buf, n) != n) ok = false;
+    }
+    lib.unlock();
+    if (!ok || n == 0) break;
+    vTaskDelay(1);
+  }
+
+  free(buf);
+  lib.lock();
+  in.close();
+  out.flush();
+  out.close();
+  lib.unlock();
+  return ok;
+}
+
+bool copyRecursive(const SdMusicLibrary& lib, const String& src, const String& dst, uint8_t depth) {
+  if (depth > 8 || src == dst) return false;
+  if (dst.startsWith(src + "/")) return false;  // Prevent copying a folder into itself
+
+  lib.lock();
+  File f = SD.open(src.c_str());
+  if (!f) {
+    lib.unlock();
+    return false;
+  }
+  const bool isDir = f.isDirectory();
+  if (!isDir) {
+    f.close();
+    lib.unlock();
+    return copyFileChunked(lib, src, dst);
+  }
+
+  SD.mkdir(dst.c_str());
+  std::vector<String> names;
+  while (true) {
+    File entry = f.openNextFile();
+    if (!entry) break;
+    const char* rawName = entry.name();
+    const char* slash = strrchr(rawName, '/');
+    const char* leaf = (slash != nullptr) ? (slash + 1) : rawName;
+    if (leaf[0] != '\0') names.push_back(String(leaf));
+    entry.close();
+  }
+  f.close();
+  lib.unlock();
+
+  bool allOk = true;
+  for (const auto& name : names) {
+    if (!copyRecursive(lib, src + "/" + name, dst + "/" + name, depth + 1)) {
+      allOk = false;
+    }
+  }
+  return allOk;
+}
+
+}  // namespace
+
+bool SdMusicLibrary::copyPath(const char* fromPath, const char* toPath) {
+  if (!mounted_ || fromPath == nullptr || toPath == nullptr ||
+      fromPath[0] != '/' || toPath[0] != '/' ||
+      strcmp(fromPath, "/") == 0 || strcmp(toPath, "/") == 0) {
+    return false;
+  }
+  String src(fromPath);
+  String dst(toPath);
+  src.replace("..", "");
+  dst.replace("..", "");
+  while (src.length() > 1 && src.endsWith("/")) src.remove(src.length() - 1);
+  while (dst.length() > 1 && dst.endsWith("/")) dst.remove(dst.length() - 1);
+  if (src.length() <= 1 || dst.length() <= 1 || src == dst) return false;
+
+  const bool ok = copyRecursive(*this, src, dst, 0);
+  if (ok) {
+    refreshUsedSizeAsync();
+  }
+  return ok;
 }

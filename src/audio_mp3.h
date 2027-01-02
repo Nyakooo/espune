@@ -38,6 +38,7 @@ class Mp3FileAudioSource : public AudioSource {
   static constexpr size_t kMaxDecodedSamples = 4096;
 
   void closeAllDecoders();
+  bool ensureBuffers();
   bool resetMp3Decoder();
   bool resetAacDecoder();
   bool openMp3Track(uint16_t index);
@@ -69,6 +70,7 @@ class Mp3FileAudioSource : public AudioSource {
   HAACDecoder aacDecoder_ = nullptr;
   void* flac_ = nullptr;
   void* vorbis_ = nullptr;
+  uint8_t* vorbisAllocBuf_ = nullptr;
   M4aSample* m4aSamples_ = nullptr;
   uint32_t m4aSampleCount_ = 0;
   uint32_t m4aSampleIndex_ = 0;
@@ -93,11 +95,11 @@ class Mp3FileAudioSource : public AudioSource {
   uint32_t flacBufStart_ = 0;
   uint32_t flacBufLen_ = 0;
 
-  uint8_t inBuf_[kInBufSize]{};
+  uint8_t* inBuf_ = nullptr;
   int inOffset_ = 0;
   int bytesLeft_ = 0;
 
-  int16_t decodedPcm_[kMaxDecodedSamples]{};
+  int16_t* decodedPcm_ = nullptr;
   size_t decodedFrames_ = 0;
   size_t decodedReadPos_ = 0;
 };

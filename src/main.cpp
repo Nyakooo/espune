@@ -11,6 +11,7 @@
 #include "player_state.h"
 #include "player_ui.h"
 #include "sd_library.h"
+#include "wifi_file_server.h"
 
 namespace {
 
@@ -25,6 +26,7 @@ enum class AppMode : uint8_t {
   Effects,
   SystemInfo,
   BleDevices,
+  WifiManage,
 };
 
 SdMusicLibrary sdLibrary;
@@ -40,10 +42,21 @@ Ec11Encoder ec11Encoder(EC11_S1_PIN, EC11_S2_PIN, EC11_KEY_PIN,
                         EC11_KEY_DEBOUNCE_MS, EC11_KEY_LONG_PRESS_MS);
 QueueHandle_t ec11Queue = nullptr;
 BleRemoteService bleRemote;
+WifiFileServer wifiFileServer(sdLibrary);
+volatile bool pendingStartWifiFromBle = false;
+volatile bool pendingStopWifiFromBle = false;
+volatile bool pendingSdReload = false;
+volatile bool pendingWifiStatusPush = false;
+volatile bool pausedForWifiTransfer = false;
+uint32_t wifiResumeAtMs = 0;
 bool bleAllowSelected = true;
 bool bleForgetConfirmActive = false;
 bool bleForgetConfirmYes = false;
 String bleForgetTargetAddr;
+String bleForgetTargetName;
+bool wifiForgetConfirmActive = false;
+bool wifiForgetConfirmYes = false;
+String wifiForgetTargetSsid;
 BleConnState prevBleState = BleConnState::Disconnected;
 uint32_t lastBleStatusPushMs = 0;
 
@@ -65,6 +78,7 @@ uint16_t browserCursor = 0;
 uint8_t effectsCursor = 0;
 uint8_t sysCursor = 0;
 uint8_t bleDevCursor = 0;
+uint8_t wifiManageCursor = 0;
 PlayMode desiredPlayMode = PlayMode::ListLoop;
 AudioEffect desiredEffect = AudioEffect::Original;
 uint8_t desiredVolumePct = AUDIO_DEFAULT_VOLUME;
@@ -201,7 +215,7 @@ uint32_t lastUiRenderMs = 0;
 uint32_t lastUserActivityMs = 0;
 uint32_t lastBackActionMs = 0;
 bool uiForceRedraw = true;
-constexpr uint32_t kBackRepeatCooldownMs = 550UL;
+constexpr uint32_t kBackRepeatCooldownMs = 430UL;
 constexpr uint32_t kBacklightDimTimeoutMs = 30000UL;
 constexpr uint8_t kBacklightActivePct = 100;
 constexpr uint8_t kBacklightDimPct = 35;
@@ -259,6 +273,8 @@ void printHelp() {
   Serial.println("  m           : Cycle play mode (ListLoop / SingleLoop / Shuffle)");
   Serial.println("  + / -       : Volume +/- 5%");
   Serial.println("  s           : Remount TF card & open root browser");
+  Serial.println("  w / a / z   : Toggle Wi-Fi STA / Start AP / Toggle BLE");
+  Serial.println("  i           : Print Heap / PSRAM / BLE / Wi-Fi diagnostics");
   Serial.println("  h           : Help & current status");
   Serial.println("EC11 (S1=40, S2=41, KEY=39):");
   Serial.println("  Home   : rotate=Move, short=Enter, long(600ms)=Now Playing");
@@ -290,6 +306,7 @@ void switchScreen(AppMode nextMode, int16_t slideDir) {
     case AppMode::Effects:    playerUI.onScreenEnter(UiScreen::Effects, slideDir); break;
     case AppMode::SystemInfo: playerUI.onScreenEnter(UiScreen::SystemInfo, slideDir); break;
     case AppMode::BleDevices: playerUI.onScreenEnter(UiScreen::BleDevices, slideDir); break;
+    case AppMode::WifiManage: playerUI.onScreenEnter(UiScreen::WifiManage, slideDir); break;
     default: break;
   }
 }
@@ -507,6 +524,25 @@ void handleHomeEnter() {
   }
 }
 
+void enterWifiTransferMode();
+void exitWifiTransferMode();
+void pushWifiStatusToBle();
+
+void pauseIfTargetActiveTrack(const char* path) {
+  if (!audioEngine.isInitialized() || path == nullptr || path[0] == '\0' || loadedMetaPath.isEmpty()) {
+    return;
+  }
+  const String target(path);
+  const bool matches = (loadedMetaPath == target) || loadedMetaPath.startsWith(target + "/");
+  if (matches) {
+    pausedForWifiTransfer = false;  // Do not auto-resume a deleted/renamed/overwritten file
+    if (audioEngine.snapshot().status == PlaybackStatus::Playing) {
+      audioEngine.sendCommand(CommandType::Pause);
+      delay(40);
+    }
+  }
+}
+
 void pollSerial() {
   while (Serial.available() > 0) {
     const int ch = Serial.read();
@@ -581,6 +617,51 @@ void pollSerial() {
         playerUI.triggerVolumeHud(snap.volumePct);
         break;
       }
+      case 'z': {
+        const bool nextOn = !bleRemote.isEnabled();
+        bleRemote.setEnabled(nextOn);
+        Serial.printf("[CMD:BLE] enabled=%d\n", nextOn ? 1 : 0);
+        uiForceRedraw = true;
+        break;
+      }
+      case 'w':
+      case 'W': {
+        if (wifiFileServer.isActive()) {
+          exitWifiTransferMode();
+        } else {
+          enterWifiTransferMode();
+        }
+        break;
+      }
+      case 'a':
+      case 'A': {
+        wifiFileServer.startAp();
+        pushWifiStatusToBle();
+        uiForceRedraw = true;
+        break;
+      }
+      case 'i':
+      case 'I': {
+        const WifiTransferView wv = wifiFileServer.view();
+        Serial.printf("[DIAG] Heap=%lu KB (maxBlk=%lu KB) | PSRAM=%lu KB | BLE=%s(peers=%u) | WiFi=%s mode=%u ip=%s http=%d | Playing=%d\n",
+                      static_cast<unsigned long>(ESP.getFreeHeap() / 1024UL),
+                      static_cast<unsigned long>(ESP.getMaxAllocHeap() / 1024UL),
+                      static_cast<unsigned long>(ESP.getFreePsram() / 1024UL),
+                      bleRemote.isEnabled() ? "ON" : "OFF",
+                      static_cast<unsigned>(bleRemote.connectedPeerCount()),
+                      wifiFileServer.isActive() ? "ON" : "OFF",
+                      static_cast<unsigned>(wv.mode),
+                      wv.ip[0] ? wv.ip : "-",
+                      wifiFileServer.isHttpRunning() ? 1 : 0,
+                      (audioEngine.isInitialized() && audioEngine.snapshot().status == PlaybackStatus::Playing) ? 1 : 0);
+        BleDeviceView bl[BleRemoteService::kMaxTrustedDevices + 2]{};
+        const uint8_t bcnt = bleRemote.listManagedDevices(bl, BleRemoteService::kMaxTrustedDevices + 2);
+        for (uint8_t k = 0; k < bcnt; ++k) {
+          Serial.printf("  [BLE#%u] addr=%s name=\"%s\" online=%d\n",
+                        static_cast<unsigned>(k), bl[k].addr, bl[k].name, bl[k].connected ? 1 : 0);
+        }
+        break;
+      }
       case 's':
       case 'S':
         mountAndOpenHome();
@@ -648,6 +729,48 @@ void pollBootButton(uint32_t nowMs) {
       playerUI.triggerCoverBounce();
     }
   }
+}
+
+void pushWifiStatusToBle() {
+  if (!bleRemote.isAuthorized()) return;
+  if (wifiFileServer.isActive()) {
+    const WifiTransferView wv = wifiFileServer.view();
+    if (wv.ip[0] != '\0') {
+      bleRemote.sendLine((String("WIFI|IP|") + wv.ip).c_str());
+    }
+  } else {
+    bleRemote.sendLine("WIFI|OFF");
+  }
+}
+
+void enterWifiTransferMode() {
+  // Start Wi-Fi STA (or AP if no router saved) without disabling BLE or trapping the user
+  playerUI.showMessage("正在开启 Wi-Fi", "正在连接路由器...", "请稍候", &activeCover);
+  const bool ok = (wifiFileServer.savedWifiCount() > 0)
+                      ? wifiFileServer.startSta(-1)
+                      : wifiFileServer.startAp();
+  if (ok) {
+    const WifiTransferView wv = wifiFileServer.view();
+    char msg[40];
+    snprintf(msg, sizeof(msg), "%s %s",
+             (wv.mode == WifiTransferMode::StaReady) ? "已连" : "热点", wv.ip);
+    playerUI.triggerToast(msg);
+  } else {
+    const char* reason = wifiFileServer.lastFailReason();
+    playerUI.triggerToast((reason != nullptr && reason[0] != '\0') ? reason : "连接失败(需2.4G)");
+  }
+  pushWifiStatusToBle();
+  uiForceRedraw = true;
+}
+
+void exitWifiTransferMode() {
+  wifiFileServer.stop();
+  pushWifiStatusToBle();
+  if (sdLibrary.isMounted()) {
+    sdLibrary.listDirectory(sdLibrary.currentDir());
+  }
+  playerUI.triggerToast("Wi-Fi 已关闭");
+  uiForceRedraw = true;
 }
 
 void handleEc11Event(const Ec11PollResult& ev) {
@@ -776,7 +899,7 @@ void handleEc11Event(const Ec11PollResult& ev) {
     }
 
     if (ev.detentDelta != 0) {
-      constexpr int32_t kSysCount = 4;
+      constexpr int32_t kSysCount = 5;
       int32_t next = static_cast<int32_t>(sysCursor) + ev.detentDelta;
       while (next < 0) next += kSysCount;
       sysCursor = static_cast<uint8_t>(next % kSysCount);
@@ -799,11 +922,108 @@ void handleEc11Event(const Ec11PollResult& ev) {
       } else if (sysCursor == 2) {
         bleDevCursor = 0;
         switchScreen(AppMode::BleDevices, 1);
+      } else if (sysCursor == 3) {
+        wifiManageCursor = 0;
+        switchScreen(AppMode::WifiManage, 1);
       } else {
         mountAndOpenHome();
       }
     } else if (isBackHold) {
       switchScreen(AppMode::Home, -1);
+      lastBackActionMs = millis();
+    }
+    return;
+  }
+
+  if (appMode == AppMode::WifiManage) {
+    if (wifiForgetConfirmActive) {
+      if (ev.detentDelta != 0) {
+        wifiForgetConfirmYes = (ev.detentDelta > 0);
+        uiForceRedraw = true;
+      }
+      if (ev.button == Ec11ButtonEvent::ShortPress) {
+        const String targetSsid = wifiForgetTargetSsid;
+        const bool doDelete = wifiForgetConfirmYes;
+        wifiForgetConfirmActive = false;
+        wifiForgetConfirmYes = false;
+        wifiForgetTargetSsid = "";
+        if (doDelete) {
+          if (wifiFileServer.forgetWifiBySsid(targetSsid.c_str())) {
+            playerUI.triggerToast("已删除 Wi-Fi");
+          }
+        } else {
+          // Actively connect to this specific saved router
+          WifiSavedView list[WifiFileServer::kMaxSavedWifis]{};
+          const uint8_t n = wifiFileServer.listSavedWifis(list, WifiFileServer::kMaxSavedWifis);
+          int targetIdx = -1;
+          for (uint8_t i = 0; i < n; ++i) {
+            if (targetSsid == list[i].ssid) {
+              targetIdx = static_cast<int>(i);
+              break;
+            }
+          }
+          if (targetIdx >= 0) {
+            playerUI.showMessage("正在连接 Wi-Fi", targetSsid.c_str(), "请稍候...", &activeCover);
+            if (wifiFileServer.startSta(targetIdx)) {
+              const WifiTransferView wv = wifiFileServer.view();
+              char msg[40];
+              snprintf(msg, sizeof(msg), "已连 %s", wv.ip);
+              playerUI.triggerToast(msg);
+            } else {
+              const char* reason = wifiFileServer.lastFailReason();
+              playerUI.triggerToast((reason != nullptr && reason[0] != '\0') ? reason : "连接失败(需2.4G)");
+            }
+            pushWifiStatusToBle();
+          }
+        }
+        uiForceRedraw = true;
+      } else if (ev.button == Ec11ButtonEvent::LongPress) {
+        wifiForgetConfirmActive = false;
+        wifiForgetConfirmYes = false;
+        wifiForgetTargetSsid = "";
+        uiForceRedraw = true;
+      }
+      return;
+    }
+
+    static uint32_t lastWifiStepMs = 0;
+    WifiSavedView list[WifiFileServer::kMaxSavedWifis]{};
+    const uint8_t netCnt = wifiFileServer.listSavedWifis(list, 3);
+    const uint8_t totalRows = static_cast<uint8_t>(2U + netCnt);
+    if (ev.detentDelta != 0 && totalRows > 1U && (now - lastWifiStepMs) >= 80UL) {
+      lastWifiStepMs = now;
+      const int32_t step = (ev.detentDelta > 0) ? 1 : -1;
+      int32_t next = static_cast<int32_t>(wifiManageCursor) + step;
+      if (next < 0) next = static_cast<int32_t>(totalRows) - 1;
+      if (next >= static_cast<int32_t>(totalRows)) next = 0;
+      wifiManageCursor = static_cast<uint8_t>(next);
+      uiForceRedraw = true;
+    }
+    if (ev.button == Ec11ButtonEvent::ShortPress) {
+      if (wifiManageCursor == 0) {
+        // Row 0: Independent Wi-Fi Power Switch
+        if (wifiFileServer.isActive()) {
+          exitWifiTransferMode();
+        } else {
+          enterWifiTransferMode();
+        }
+      } else if (wifiManageCursor == 1) {
+        // Row 1: Explicit AP Hotspot Mode (Espune-WiFi, 192.168.4.1)
+        playerUI.showMessage("正在开启热点", "Espune-WiFi", "192.168.4.1", &activeCover);
+        wifiFileServer.startAp();
+        playerUI.triggerToast("热点 192.168.4.1");
+        pushWifiStatusToBle();
+        uiForceRedraw = true;
+      } else if (wifiManageCursor - 2U < netCnt) {
+        // Rows 2..N: Open Connect / Delete modal (defaults to Connect!)
+        wifiForgetTargetSsid = list[wifiManageCursor - 2U].ssid;
+        wifiForgetConfirmYes = false;
+        wifiForgetConfirmActive = true;
+        uiForceRedraw = true;
+      }
+    } else if (isBackHold) {
+      // Leaving Wi-Fi Manage does NOT turn off Wi-Fi!
+      switchScreen(AppMode::SystemInfo, -1);
       lastBackActionMs = millis();
     }
     return;
@@ -826,11 +1046,13 @@ void handleEc11Event(const Ec11PollResult& ev) {
         bleForgetConfirmActive = false;
         bleForgetConfirmYes = false;
         bleForgetTargetAddr = "";
+        bleForgetTargetName = "";
         uiForceRedraw = true;
       } else if (ev.button == Ec11ButtonEvent::LongPress) {
         bleForgetConfirmActive = false;
         bleForgetConfirmYes = false;
         bleForgetTargetAddr = "";
+        bleForgetTargetName = "";
         uiForceRedraw = true;
       }
       return;
@@ -857,6 +1079,7 @@ void handleEc11Event(const Ec11PollResult& ev) {
         uiForceRedraw = true;
       } else if (bleDevCursor - 1U < devCnt) {
         bleForgetTargetAddr = list[bleDevCursor - 1U].addr;
+        bleForgetTargetName = list[bleDevCursor - 1U].name;
         bleForgetConfirmYes = false;  // Default focus on "取消" to prevent accidental deletion
         bleForgetConfirmActive = true;
         uiForceRedraw = true;
@@ -995,7 +1218,10 @@ void playTrackByPath(const char* fullPath) {
 
 void setupBleRemote() {
   BleRemoteCallbacks cbs{};
-  cbs.onRequestSync = []() { pushBleStatusNow(); };
+  cbs.onRequestSync = []() {
+    pushBleStatusNow();
+    pushWifiStatusToBle();
+  };
   cbs.onTogglePlayPause = []() {
     if (!audioEngine.isInitialized()) return;
     const PlayerSnapshot snap = dispatchCommand("[BLE:TOGGLE]", CommandType::TogglePlayPause);
@@ -1116,15 +1342,104 @@ void setupBleRemote() {
         });
     bleRemote.sendIndexEnd(sent);
   };
+  cbs.onSaveWifi = [](const char* ssid, const char* pass) {
+    if (ssid == nullptr || ssid[0] == '\0') return;
+    wifiFileServer.addOrUpdateWifi(String(ssid), String(pass != nullptr ? pass : ""));
+    bleRemote.sendLine((String("WIFI|SAVED|") + ssid).c_str());
+    playerUI.triggerToast("蓝牙配网已保存");
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+  };
+  cbs.onStartWifiTransfer = []() {
+    bleRemote.sendLine("WIFI|STARTING");
+    pendingStartWifiFromBle = true;
+  };
+  cbs.onStopWifiTransfer = []() {
+    pendingStopWifiFromBle = true;
+  };
+  cbs.onRequestCover = [](const char* reqPath) {
+    const String target = (reqPath != nullptr && reqPath[0] != '\0')
+                              ? String(reqPath)
+                              : loadedMetaPath;
+    if (target.isEmpty() || !sdLibrary.isMounted()) {
+      bleRemote.sendCoverNone(target.c_str());
+      return;
+    }
+
+    // 1. Try raw cover image up to 72 KB (fast ~2-8s over BLE, full original quality)
+    CoverRawData raw{};
+    sdLibrary.lock();
+    const bool gotRaw = CoverArt::extractRawCover(target.c_str(), raw, 72U * 1024U);
+    sdLibrary.unlock();
+    if (gotRaw && raw.data != nullptr && raw.length > 0) {
+      bleRemote.startCoverTransfer(target.c_str(), raw.mime, raw.data, raw.length);
+      return;
+    }
+    if (raw.data != nullptr) free(raw.data);
+
+    // 2. Fallback: if raw file was oversized (>72 KB) but activeCover decoded it for current track,
+    //    downsample 160x160 RGB565 -> 80x80 RGB565 (12.8 KB, ~1.7s over BLE)
+    if (target == loadedMetaPath && activeCover.hasCover() && activeCover.rgb565Pixels() != nullptr) {
+      constexpr uint16_t kSmall = 80;
+      constexpr uint32_t kBytes = static_cast<uint32_t>(kSmall) * kSmall * 2U;
+      uint8_t* buf = static_cast<uint8_t*>(psramFound() ? ps_malloc(kBytes) : malloc(kBytes));
+      if (buf != nullptr) {
+        const uint16_t* src = activeCover.rgb565Pixels();
+        uint16_t* dst = reinterpret_cast<uint16_t*>(buf);
+        for (uint16_t y = 0; y < kSmall; ++y) {
+          const uint16_t* srcRow = src + static_cast<size_t>(y * 2U) * CoverArt::kSize;
+          uint16_t* dstRow = dst + static_cast<size_t>(y) * kSmall;
+          for (uint16_t x = 0; x < kSmall; ++x) {
+            dstRow[x] = srcRow[x * 2U];
+          }
+        }
+        bleRemote.startCoverTransfer(target.c_str(), "image/x-rgb565-80", buf, kBytes);
+        return;
+      }
+    }
+
+    bleRemote.sendCoverNone(target.c_str());
+  };
+  cbs.onDeletePath = [](const char* path) {
+    if (path == nullptr || path[0] != '/' || strcmp(path, "/") == 0) {
+      bleRemote.sendLine("DEL|ERR|/");
+      return;
+    }
+    pauseIfTargetActiveTrack(path);
+    const bool ok = sdLibrary.deletePath(path);
+    bleRemote.sendLine((String(ok ? "DEL|OK|" : "DEL|ERR|") + path).c_str());
+    if (ok) {
+      pendingSdReload = true;
+    }
+  };
+  cbs.onRenamePath = [](const char* fromPath, const char* toPath) {
+    pauseIfTargetActiveTrack(fromPath);
+    const bool ok = sdLibrary.renamePath(fromPath, toPath);
+    bleRemote.sendLine((String(ok ? "REN|OK|" : "REN|ERR|") + (ok ? toPath : fromPath)).c_str());
+    if (ok) {
+      pendingSdReload = true;
+    }
+  };
+  cbs.onCopyPath = [](const char* fromPath, const char* toPath) {
+    const bool ok = sdLibrary.copyPath(fromPath, toPath);
+    bleRemote.sendLine((String(ok ? "CP|OK|" : "CP|ERR|") + (ok ? toPath : fromPath)).c_str());
+    if (ok) {
+      pendingSdReload = true;
+    }
+  };
 
   bleRemote.setCallbacks(cbs);
   bleRemote.begin("Espune");
 }
 
 void renderActiveUi() {
-  playerUI.setBleUiState(bleRemote.isAuthorized(), bleRemote.isPendingApproval(), bleAllowSelected);
+  playerUI.setBleUiState(bleRemote.isAuthorized(), bleRemote.isPendingApproval(), bleAllowSelected,
+                         bleRemote.pendingPeerName());
   playerUI.setBleForgetModal(bleForgetConfirmActive, bleForgetConfirmYes,
-                             bleForgetTargetAddr.c_str());
+                             bleForgetTargetAddr.c_str(), bleForgetTargetName.c_str());
+  playerUI.setWifiForgetModal(wifiForgetConfirmActive, wifiForgetConfirmYes,
+                              wifiForgetTargetSsid.c_str());
+  const WifiTransferView wv = wifiFileServer.view();
   PlayerSnapshot snap{};
   if (audioEngine.isInitialized()) {
     snap = audioEngine.snapshot();
@@ -1140,7 +1455,7 @@ void renderActiveUi() {
 
   switch (appMode) {
     case AppMode::Home:
-      playerUI.renderHome(homeCursor, snap, sdLibrary, &activeCover);
+      playerUI.renderHome(homeCursor, snap, sdLibrary, wv, &activeCover);
       break;
     case AppMode::Browser:
       if (sdLibrary.browserCount() == 0) {
@@ -1182,6 +1497,8 @@ void renderActiveUi() {
       info.bleTrustedCount = bleRemote.trustedCount();
       info.bleConnectedCount = bleRemote.connectedPeerCount();
       info.bleEnabled = bleRemote.isEnabled();
+      info.wifiSavedCount = wifiFileServer.savedWifiCount();
+      info.wifiEnabled = wifiFileServer.isActive();
       playerUI.renderSystemInfo(sysCursor, info, &activeCover);
       break;
     }
@@ -1191,6 +1508,15 @@ void renderActiveUi() {
       const uint8_t totalRows = static_cast<uint8_t>(1U + cnt);
       if (bleDevCursor >= totalRows) bleDevCursor = totalRows - 1U;
       playerUI.renderBleDevices(bleDevCursor, bleRemote.isEnabled(), list, cnt, &activeCover);
+      break;
+    }
+    case AppMode::WifiManage: {
+      WifiSavedView list[WifiFileServer::kMaxSavedWifis]{};
+      const uint8_t cnt = wifiFileServer.listSavedWifis(list, 3);
+      const uint8_t totalRows = static_cast<uint8_t>(2U + cnt);
+      if (wifiManageCursor >= totalRows) wifiManageCursor = totalRows - 1U;
+      playerUI.renderWifiManage(wifiManageCursor, wifiFileServer.isActive(),
+                                wifiFileServer.view(), list, cnt, &activeCover);
       break;
     }
     case AppMode::Error:
@@ -1234,7 +1560,43 @@ void setup() {
                 static_cast<unsigned long>(TFT_SPI_FREQ), TFT_ROTATION,
                 TFT_INVERT ? 1 : 0);
 
+  // Initialize BLE stack BEFORE audioEngine so BT controller gets clean contiguous internal DRAM (38 KB)
+  wifiFileServer.loadSavedWifis();
+  // Only set flags from httpd task; actual SPI display draw & SD reload happen safely on loopTask!
+  wifiFileServer.setUiTickCallback([]() {
+    uiForceRedraw = true;
+  });
+  wifiFileServer.setSdChangedCallback([]() {
+    pendingSdReload = true;
+  });
+  wifiFileServer.setBeforeFileMutateCallback([](const char* path) {
+    pauseIfTargetActiveTrack(path);
+  });
+  wifiFileServer.setTransferStateCallback([](bool active) {
+    if (active) {
+      if (audioEngine.isInitialized() &&
+          audioEngine.snapshot().status == PlaybackStatus::Playing) {
+        audioEngine.sendCommand(CommandType::Pause);
+        const uint32_t t0 = millis();
+        while (audioEngine.snapshot().status == PlaybackStatus::Playing && (millis() - t0) < 120UL) {
+          vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        pausedForWifiTransfer = true;
+        Serial.println("[WIFI] Auto-paused playback for full-speed transfer");
+      }
+      uiForceRedraw = true;
+    } else {
+      uiForceRedraw = true;
+    }
+  });
+  wifiFileServer.setLinkChangedCallback([]() {
+    pendingWifiStatusPush = true;
+    uiForceRedraw = true;
+  });
+  setupBleRemote();
+
   if (sdPreMounted) {
+    sdLibrary.refreshUsedSizeAsync();
     if (restoreLastTrackFromNvs()) {
       const PlayerSnapshot snap = audioEngine.snapshot();
       syncTrackAssets(snap.trackIndex);
@@ -1251,7 +1613,6 @@ void setup() {
     playerUI.showMessage("NO TF CARD", diag, "短按旋钮重试");
   }
   lastUserActivityMs = millis();
-  setupBleRemote();
   printHelp();
 }
 
@@ -1260,24 +1621,89 @@ void loop() {
   pollSerial();
   pollBootButton(nowMs);
   pollEc11(nowMs);
+  if (wifiFileServer.isActive()) {
+    wifiFileServer.poll();
+  }
   bleRemote.poll(nowMs);
+  if (pendingStartWifiFromBle) {
+    pendingStartWifiFromBle = false;
+    enterWifiTransferMode();
+  }
+  if (pendingStopWifiFromBle) {
+    pendingStopWifiFromBle = false;
+    exitWifiTransferMode();
+  }
+  if (pendingWifiStatusPush) {
+    pendingWifiStatusPush = false;
+    pushWifiStatusToBle();
+  }
+  // Auto-reload TF directory & used space on loopTask after any Wi-Fi/BLE file mutation
+  if (pendingSdReload && !(wifiFileServer.isActive() && wifiFileServer.isBusy())) {
+    pendingSdReload = false;
+    if (sdLibrary.isMounted()) {
+      if (!sdLibrary.listDirectory(sdLibrary.currentDir())) {
+        sdLibrary.listDirectory("/");
+      }
+      if (sdLibrary.browserCount() == 0) {
+        browserCursor = 0;
+      } else if (browserCursor >= sdLibrary.browserCount()) {
+        browserCursor = static_cast<uint16_t>(sdLibrary.browserCount() - 1U);
+      }
+      sdLibrary.refreshUsedSizeAsync();
+      uiForceRedraw = true;
+    }
+  }
 
   if (bleRemote.consumeJustRequested()) {
     bleAllowSelected = true;
     noteUserActivity(nowMs);
     uiForceRedraw = true;
   }
+  if (bleRemote.consumeDevicesDirty()) {
+    uiForceRedraw = true;
+  }
   if (bleRemote.state() != prevBleState) {
     prevBleState = bleRemote.state();
     uiForceRedraw = true;
   }
-  if (bleRemote.isAuthorized()) {
-    const bool playingNow = audioEngine.isInitialized() &&
-                            audioEngine.snapshot().status == PlaybackStatus::Playing;
-    const uint32_t pushIntervalMs = playingNow ? 800UL : 3000UL;
-    if ((nowMs - lastBleStatusPushMs) >= pushIntervalMs) {
-      lastBleStatusPushMs = nowMs;
-      pushBleStatusNow();
+  {
+    static uint64_t prevUsedMB = UINT64_MAX;
+    const uint64_t curUsed = sdLibrary.hasUsedSize() ? sdLibrary.usedSizeMB() : UINT64_MAX;
+    if (curUsed != prevUsedMB) {
+      prevUsedMB = curUsed;
+      uiForceRedraw = true;
+    }
+  }
+  // Pause BLE heartbeat & cover transfer while Wi-Fi is actively transferring files
+  // so 2.4GHz RF + SPI SD bandwidth go 100% to Wi-Fi transfer
+  const bool wifiBusyNow = wifiFileServer.isActive() && wifiFileServer.isBusy();
+  if (wifiBusyNow) {
+    wifiResumeAtMs = 0;
+    bleRemote.cancelCoverTransfer();
+  } else {
+    // Gracefully resume playback 1.5s after batch transfer finishes (avoids toggling between multi-file uploads)
+    if (pausedForWifiTransfer) {
+      if (wifiResumeAtMs == 0) {
+        wifiResumeAtMs = nowMs + 1500UL;
+      } else if (nowMs >= wifiResumeAtMs) {
+        pausedForWifiTransfer = false;
+        wifiResumeAtMs = 0;
+        if (audioEngine.isInitialized() &&
+            audioEngine.snapshot().status == PlaybackStatus::Paused) {
+          dispatchCommand("[WIFI:RESUME]", CommandType::Resume);
+          uiForceRedraw = true;
+          pushBleStatusNow();
+        }
+      }
+    }
+    if (bleRemote.isAuthorized()) {
+      const bool playingNow = audioEngine.isInitialized() &&
+                              audioEngine.snapshot().status == PlaybackStatus::Playing;
+      const uint32_t pushIntervalMs = playingNow ? 800UL : 3000UL;
+      if ((nowMs - lastBleStatusPushMs) >= pushIntervalMs) {
+        lastBleStatusPushMs = nowMs;
+        pushBleStatusNow();
+      }
     }
   }
 
@@ -1317,6 +1743,17 @@ void loop() {
     }
   }
 
+  if (wifiBusyNow) {
+    if (uiForceRedraw || (nowMs - lastUiRenderMs) >= 350UL) {
+      playerUI.renderWifiBusyScreen(wifiFileServer.view(), &activeCover);
+      lastUiRenderMs = nowMs;
+      uiForceRedraw = false;
+    } else {
+      delay(10);
+    }
+    return;
+  }
+
   if (appMode != AppMode::Error) {
     const bool animating = playerUI.isAnimating();
     if (uiForceRedraw) {
@@ -1346,7 +1783,7 @@ void loop() {
         delay(5);
       }
     } else {
-      // Zero-work static sleep: 0% PSRAM/SPI traffic while screen is still!
+      // Zero-work static sleep when idle (esp_http_server runs in its own IDF task)
       delay(10);
     }
   } else {

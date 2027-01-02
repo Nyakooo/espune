@@ -4,7 +4,7 @@
   "description": "ESP32-S3 便携 HiFi 播放器蓝牙遥控器",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0b1626",
-  "theme_color": "#0b1626",
+  "background_color": "#08090c",
+  "theme_color": "#08090c",
   "orientation": "portrait"
 }

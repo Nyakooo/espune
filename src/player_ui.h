@@ -13,6 +13,7 @@
 #include "sd_library.h"
 #include "spring_anim.h"
 #include "st7789_dma.h"
+#include "wifi_file_server.h"
 
 enum class UiScreen : uint8_t {
   Home = 0,
@@ -21,6 +22,7 @@ enum class UiScreen : uint8_t {
   Effects,
   SystemInfo,
   BleDevices,
+  WifiManage,
 };
 
 enum class HudKind : uint8_t {
@@ -44,6 +46,8 @@ struct SystemInfoView {
   uint8_t bleTrustedCount;
   uint8_t bleConnectedCount;
   bool bleEnabled;
+  uint8_t wifiSavedCount;
+  bool wifiEnabled;
 };
 
 class PlayerUI {
@@ -68,13 +72,17 @@ class PlayerUI {
   void adjustUserBrightness(int32_t deltaPct);
   void setUserBrightnessPct(uint8_t pct);
   uint8_t userBrightnessPct() const { return userBrightnessPct_; }
-  void setBleUiState(bool connected, bool pendingApproval, bool allowSelected);
-  void setBleForgetModal(bool active, bool confirmYes, const char* targetAddr);
+  void setBleUiState(bool connected, bool pendingApproval, bool allowSelected,
+                     const char* pendingName = nullptr);
+  void setBleForgetModal(bool active, bool confirmYes, const char* targetAddr,
+                         const char* targetName = nullptr);
+  void setWifiForgetModal(bool active, bool confirmYes, const char* targetSsid);
 
-  void showMessage(const char* headline, const char* line1, const char* line2);
+  void showMessage(const char* headline, const char* line1, const char* line2,
+                   const CoverArt* cover = nullptr);
 
   void renderHome(uint8_t cursor, const PlayerSnapshot& snap, const SdMusicLibrary& lib,
-                  const CoverArt* cover);
+                  const WifiTransferView& wifiView, const CoverArt* cover);
   void renderBrowser(const char* currentDir, const SdBrowserItem* items,
                      uint16_t count, uint16_t cursor, const CoverArt* cover);
   void renderPlayer(const PlayerSnapshot& snap, AudioCodecType codec,
@@ -83,6 +91,9 @@ class PlayerUI {
   void renderSystemInfo(uint8_t cursor, const SystemInfoView& info, const CoverArt* cover);
   void renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDeviceView* devices,
                         uint8_t count, const CoverArt* cover);
+  void renderWifiManage(uint8_t cursor, bool wifiEnabled, const WifiTransferView& wifiView,
+                        const WifiSavedView* wifis, uint8_t count, const CoverArt* cover);
+  void renderWifiBusyScreen(const WifiTransferView& view, const CoverArt* cover);
 
  private:
   float stepTime();
@@ -96,7 +107,8 @@ class PlayerUI {
   void drawBleStatusBadge();
   void drawBleApprovalModal();
   void drawBleForgetModal();
-  void finishFrame(uint32_t frameStartUs);
+  void drawWifiForgetModal();
+  void finishFrame(uint32_t frameStartUs, float dt = -1.0f);
   void drawCodecBadge(int16_t x, int16_t y, AudioCodecType codec);
   void drawMiniEq(int16_t x, int16_t y, bool playing, uint16_t color);
   void drawFolderIcon(int16_t x, int16_t y, uint16_t color);
@@ -133,9 +145,14 @@ class PlayerUI {
   bool bleConnected_ = false;
   bool blePendingApproval_ = false;
   bool bleAllowSelected_ = true;
+  char blePendingName_[32]{};
   bool bleForgetActive_ = false;
   bool bleForgetYes_ = false;
   char bleForgetAddr_[24]{};
+  char bleForgetName_[32]{};
+  bool wifiForgetActive_ = false;
+  bool wifiForgetYes_ = false;
+  char wifiForgetSsid_[36]{};
 
   uint32_t lastFrameMs_ = 0;
   UiScreen activeScreen_ = UiScreen::Home;

@@ -14,6 +14,9 @@
   ];
   const MODE_NAMES = ['列表循环', '单曲循环', '随机播放'];
   const CACHE_KEY = 'espune_global_index_v1';
+  const WIFI_BASE_KEY = 'espune_wifi_base_v1';
+  const ACTIVE_TAB_KEY = 'espune_active_tab_v1';
+  const CLIENT_NAME_KEY = 'espune_client_name_v1';
 
   const $ = (id) => document.getElementById(id);
 
@@ -23,8 +26,12 @@
     txChar: null,
     connected: false,
     authorized: false,
+    manualDisconnect: false,
+    reconnectAttempts: 0,
     rxBuffer: '',
     writeQueue: Promise.resolve(),
+    wifiQueue: Promise.resolve(),
+    bleFileOpQueue: Promise.resolve(),
 
     playing: false,
     volume: 65,
@@ -52,11 +59,86 @@
 
     currentDir: '/',
     dirItems: [],
+    dirSelected: new Set(),
     loadingDir: false,
 
     allTracks: [],
     indexing: false,
+
+    wifiBase: '',
+    wifiDir: '/',
+    wifiItems: [],
+    wifiSelected: new Set(),
+    wifiOnline: false,
+    lastWifiCoverFailMs: 0,
+    clientName: '',
+
+    coverCache: new Map(),
+    coverRx: null,
   };
+
+  function wifiFetch(url, options = {}, timeoutMs = 8000) {
+    const task = async () => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      const userSig = options && options.signal;
+      if (userSig) {
+        if (userSig.aborted) ac.abort();
+        else userSig.addEventListener('abort', () => ac.abort(), { once: true });
+      }
+      try {
+        return await fetch(url, { ...options, signal: ac.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const p = state.wifiQueue.then(task, task);
+    state.wifiQueue = p.catch(() => {});
+    return p;
+  }
+
+  let netResetTimer = null;
+  function fmtNetRate(kbps) {
+    const val = Math.max(0, kbps || 0);
+    if (val >= 1024) return `${(val / 1024).toFixed(1)} MB/s`;
+    return `${Math.round(val)} KB/s`;
+  }
+
+  function updateNetBadgeVisibility() {
+    const show = Boolean(state.authorized || state.wifiOnline);
+    [$('deskNetBadge'), $('mobNetBadge')].forEach((b) => {
+      if (b) b.classList.toggle('visible', show);
+    });
+    const remoteBtn = $('wifiRemoteToggleBtn');
+    if (remoteBtn) {
+      remoteBtn.style.display = state.authorized ? 'inline-flex' : 'none';
+      remoteBtn.textContent = state.wifiOnline ? '关闭设备 Wi-Fi' : '蓝牙开启 Wi-Fi';
+      remoteBtn.classList.toggle('danger', state.wifiOnline);
+    }
+  }
+
+  // dir: 'down' (uploading into ESP32 -> ↓ lights up) | 'up' (reading from ESP32 -> ↑ lights up) | 'idle'
+  function setNetRateUi(dir, kbps) {
+    const badges = [$('deskNetBadge'), $('mobNetBadge')];
+    const labels = [$('deskNetRate'), $('mobNetRate')];
+    const val = Math.max(0, kbps || 0);
+
+    updateNetBadgeVisibility();
+    badges.forEach((b) => {
+      if (!b) return;
+      b.classList.remove('rx-active', 'tx-active');
+      if (dir === 'down' && val > 0) b.classList.add('rx-active');
+      else if (dir === 'up' && val > 0) b.classList.add('tx-active');
+    });
+    labels.forEach((l) => {
+      if (l) l.textContent = fmtNetRate(val);
+    });
+
+    clearTimeout(netResetTimer);
+    if (dir !== 'idle' && val > 0) {
+      netResetTimer = setTimeout(() => setNetRateUi('idle', 0), 1400);
+    }
+  }
 
   let toastTimer = null;
   function showToast(msg) {
@@ -69,6 +151,18 @@
 
   function setBanner(msg, type = '') {
     const el = $('infoBanner');
+    if (!msg) {
+      el.className = 'banner';
+      el.textContent = '';
+      return;
+    }
+    el.textContent = msg;
+    el.className = 'banner show' + (type ? ' ' + type : '');
+  }
+
+  function setWifiHint(msg, type = '') {
+    const el = $('wifiHint');
+    if (!el) return;
     if (!msg) {
       el.className = 'banner';
       el.textContent = '';
@@ -150,17 +244,78 @@
     }
   }
 
+  function detectDefaultClientName() {
+    const ua = navigator.userAgent || '';
+    let os = '设备';
+    if (/iPhone/i.test(ua)) os = 'iPhone';
+    else if (/iPad/i.test(ua)) os = 'iPad';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/Windows/i.test(ua)) os = 'Windows';
+    else if (/Macintosh|Mac OS/i.test(ua)) os = 'Mac';
+    else if (/Linux/i.test(ua)) os = 'Linux';
+
+    let browser = '';
+    if (/Bluefy/i.test(ua)) browser = 'Bluefy';
+    else if (/Edg\//i.test(ua)) browser = 'Edge';
+    else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+    return browser ? `${os} ${browser}` : os;
+  }
+
+  function getClientName() {
+    const saved = (localStorage.getItem(CLIENT_NAME_KEY) || '').trim();
+    if (saved) return saved;
+    return state.clientName || detectDefaultClientName();
+  }
+
+  function sendHelloName(forceCustom = false) {
+    if (!state.connected || !state.rxChar) return;
+    const custom = (localStorage.getItem(CLIENT_NAME_KEY) || '').trim();
+    if (forceCustom || custom) {
+      const val = (custom || getClientName()).replace(/[\r\n|]/g, ' ').trim();
+      if (val) sendCmd('SETNAME:' + val);
+      return;
+    }
+    // Fallback only if ESP32 cannot read peer's real OS Bluetooth GAP name (0x2A00)
+    const fallback = getClientName().replace(/[\r\n|]/g, ' ').trim();
+    if (fallback) sendCmd('HELLO:' + fallback);
+  }
+
+  async function initClientName() {
+    const saved = (localStorage.getItem(CLIENT_NAME_KEY) || '').trim();
+    state.clientName = saved || detectDefaultClientName();
+    const inp = $('clientNameInput');
+    if (inp) inp.value = state.clientName;
+
+    if (!saved && navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+      try {
+        const info = await navigator.userAgentData.getHighEntropyValues(['model', 'platform']);
+        const model = (info && info.model ? String(info.model).trim() : '');
+        if (model) {
+          state.clientName = model;
+          if (inp && !localStorage.getItem(CLIENT_NAME_KEY)) inp.value = state.clientName;
+          sendHelloName();
+        }
+      } catch (_) {
+        // ignore unsupported browser hint
+      }
+    }
+  }
+
   function sendCmd(cmd) {
     if (!state.rxChar || !state.connected) return Promise.resolve();
     const bytes = new TextEncoder().encode(cmd + '\n');
+    // Chunk at 20 bytes (guaranteed safe for default BLE ATT_MTU=23 on all OSes/browsers!)
     state.writeQueue = state.writeQueue
       .then(async () => {
-        for (let off = 0; off < bytes.length; off += 160) {
-          const slice = bytes.slice(off, off + 160);
+        for (let off = 0; off < bytes.length; off += 20) {
+          const slice = bytes.slice(off, off + 20);
           if (state.rxChar.writeValueWithoutResponse) {
             await state.rxChar.writeValueWithoutResponse(slice);
           } else {
             await state.rxChar.writeValue(slice);
+          }
+          if (off + 20 < bytes.length) {
+            await new Promise((r) => setTimeout(r, 12));
           }
         }
       })
@@ -187,11 +342,17 @@
       lbls.forEach((l) => l && (l.textContent = '已连接'));
       subs.forEach((s) => s && (s.textContent = 'Espune 已授权遥控'));
     }
+    updateNetBadgeVisibility();
   }
 
   async function attachDevice(device, silent = false) {
+    if (state.device && state.device !== device) {
+      state.device.removeEventListener('gattserverdisconnected', onDisconnected);
+    }
+    device.removeEventListener('gattserverdisconnected', onDisconnected);
     device.addEventListener('gattserverdisconnected', onDisconnected);
     state.device = device;
+    state.manualDisconnect = false;
 
     if (!silent) setBanner('正在建立 BLE 连接…');
     const server = await device.gatt.connect();
@@ -200,21 +361,31 @@
     state.txChar = await service.getCharacteristic(NUS_TX_CHAR);
 
     await state.txChar.startNotifications();
+    state.txChar.removeEventListener('characteristicvaluechanged', onBleNotify);
     state.txChar.addEventListener('characteristicvaluechanged', onBleNotify);
 
     state.connected = true;
     state.authorized = false;
+    state.reconnectAttempts = 0;
     state.rxBuffer = '';
     updateConnectButton();
     if (!silent) {
       setBanner('已连上 Espune！请在播放器屏幕上选择「允许」并短按确认。', 'warn');
     }
 
-    setTimeout(() => sendCmd('SYNC'), 80);
     setTimeout(() => {
-      if (state.connected && !state.authorized) sendCmd('SYNC');
-    }, 700);
+      sendCmd('SYNC');
+    }, 60);
+    setTimeout(() => {
+      if (state.connected && !state.authorized) {
+        sendCmd('SYNC');
+      }
+      // Send fallback name after ESP32 finishes reading real BLE GAP 0x2A00 name
+      sendHelloName(false);
+    }, 900);
   }
+
+  let autoReconnectAc = null;
 
   async function tryAutoReconnect() {
     if (!navigator.bluetooth || typeof navigator.bluetooth.getDevices !== 'function') return;
@@ -229,8 +400,9 @@
         return;
       } catch (_) {
         if (typeof target.watchAdvertisements === 'function') {
-          const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(), 5000);
+          autoReconnectAc = new AbortController();
+          const ac = autoReconnectAc;
+          const timer = setTimeout(() => ac.abort(), 3500);
           target.addEventListener(
             'advertisementreceived',
             async () => {
@@ -251,13 +423,22 @@
       }
     } catch (_) {
       setBanner('');
+    } finally {
+      autoReconnectAc = null;
     }
   }
 
   async function connectBle() {
     if (!checkBluetoothSupport()) return;
 
+    // Cancel any in-flight auto-reconnect scan so Chrome's BLE picker gets exclusive adapter access
+    if (autoReconnectAc) {
+      autoReconnectAc.abort();
+      autoReconnectAc = null;
+    }
+
     if (state.connected && state.device && state.device.gatt.connected) {
+      state.manualDisconnect = true;
       state.device.gatt.disconnect();
       showToast('已断开蓝牙连接');
       return;
@@ -279,14 +460,37 @@
     }
   }
 
+  let reconnectTimer = null;
   function onDisconnected() {
     state.connected = false;
     state.authorized = false;
     state.rxChar = null;
     state.txChar = null;
     state.indexing = false;
+    state.coverRx = null;
+    setNetRateUi('idle', 0);
     updateConnectButton();
-    setBanner('蓝牙已断开，点击「连接蓝牙」可重新连接。');
+
+    if (state.manualDisconnect || !state.device) {
+      setBanner('蓝牙已断开，点击「连接蓝牙」可重新连接。');
+      return;
+    }
+    if (state.reconnectAttempts < 5) {
+      state.reconnectAttempts++;
+      const waitMs = Math.min(6000, 1500 * state.reconnectAttempts);
+      setBanner(`蓝牙连接波动，${(waitMs / 1000).toFixed(1)} 秒后自动静默重连 (${state.reconnectAttempts}/5)…`, 'warn');
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(async () => {
+        if (state.connected || state.manualDisconnect || !state.device) return;
+        try {
+          await attachDevice(state.device, true);
+        } catch (_) {
+          onDisconnected();
+        }
+      }, waitMs);
+    } else {
+      setBanner('蓝牙已断开，点击「连接蓝牙」可重新连接。');
+    }
   }
 
   const textDecoder = new TextDecoder('utf-8');
@@ -308,6 +512,7 @@
     updateConnectButton();
     setBanner('');
     showToast('Espune 已连接');
+    setTimeout(() => sendHelloName(false), 1100);
     requestDir('/');
     if (state.allTracks.length === 0) {
       requestGlobalIndex();
@@ -353,9 +558,15 @@
       state.trackTitle = parts.slice(14).join('|') || '未选择歌曲';
       renderPlayerState();
       if (prevPath !== state.trackPath) {
+        loadCoverForTrack(state.trackPath);
         renderSearchResults();
         renderDirList();
       }
+      return;
+    }
+
+    if (tag === 'COV') {
+      handleBleCoverLine(parts);
       return;
     }
 
@@ -364,6 +575,8 @@
       if (sub === 'START') {
         state.currentDir = parts[2] || '/';
         state.dirItems = [];
+        state.dirSelected.clear();
+        updateDirBatchUi();
         state.loadingDir = true;
         renderBreadcrumb();
         $('dirList').innerHTML = '<div class="empty-state">正在读取目录…</div>';
@@ -415,6 +628,265 @@
         renderSearchResults();
         showToast(`曲库索引同步完成 (${state.allTracks.length} 首)`);
       }
+      return;
+    }
+
+    if (tag === 'HELLO' && parts[1] === 'OK') {
+      const ackName = parts.slice(2).join('|');
+      if (ackName) state.bleNameAcked = ackName;
+      return;
+    }
+
+    if (tag === 'DEL' || tag === 'REN' || tag === 'CP') {
+      const ok = parts[1] === 'OK';
+      const targetPath = parts.slice(2).join('|');
+      if (bleFileOpResolver) {
+        const resolve = bleFileOpResolver;
+        bleFileOpResolver = null;
+        resolve(ok);
+      }
+      if (tag === 'DEL' && ok && targetPath) {
+        state.allTracks = state.allTracks.filter(
+          (t) => t.path !== targetPath && !t.path.startsWith(targetPath + '/')
+        );
+        saveCachedIndex();
+        $('sideTrackCount').textContent = `${state.allTracks.length} 首`;
+      }
+      return;
+    }
+
+    if (tag === 'WIFI') {
+      const sub = parts[1];
+      if (sub === 'SAVED') {
+        const savedName = parts[2] || '';
+        showToast(`已通过蓝牙保存 Wi-Fi: ${savedName}`);
+        setWifiHint(
+          `已通过蓝牙保存「${savedName}」！现在点击「开启传歌」或在 ESP32「Wi-Fi 管理」中点选该路由器即可连接。`
+        );
+      } else if (sub === 'STARTING') {
+        showToast('ESP32 正在连接 Wi-Fi…');
+        setWifiHint('ESP32 正在连接已保存路由器，连接成功后将自动回传局域网 IP…');
+      } else if (sub === 'IP') {
+        const ip = (parts[2] || '').trim();
+        if (ip && ip !== '0.0.0.0') {
+          const url = 'http://' + ip;
+          state.wifiBase = url;
+          state.wifiOnline = true;
+          const inp = $('wifiBaseInput');
+          if (inp) inp.value = url;
+          localStorage.setItem(WIFI_BASE_KEY, url);
+          updateNetBadgeVisibility();
+          setWifiHint(`已同步 ESP32 Wi-Fi 地址：${url}（封面与传歌已自动优先走 Wi-Fi）`);
+          showToast(`Wi-Fi 已就绪: ${ip}`);
+          if (typeof window.__espuneLoadWifi === 'function') {
+            window.__espuneLoadWifi('/');
+          }
+          if (state.trackPath && !state.coverCache.has(state.trackPath)) {
+            loadCoverForTrack(state.trackPath);
+          }
+        }
+      } else if (sub === 'OFF') {
+        state.wifiOnline = false;
+        $('wifiStoragePill').textContent = '已关闭';
+        setWifiHint('ESP32 Wi-Fi 已关闭（省电模式）。可随时点击「蓝牙开启 Wi-Fi」重新开启。');
+        updateNetBadgeVisibility();
+      }
+    }
+  }
+
+  function applyCoverImage(url) {
+    const img = $('coverImg');
+    const stage = $('orbBadge');
+    if (!img) return;
+    if (url) {
+      img.src = url;
+      img.classList.add('loaded');
+      if (stage) stage.classList.add('has-cover');
+    } else {
+      img.classList.remove('loaded');
+      img.removeAttribute('src');
+      if (stage) stage.classList.remove('has-cover');
+    }
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function rgb565ToDataUrl(bytes, size = 80) {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const imgData = ctx.createImageData(size, size);
+    const dst = imgData.data;
+    const pixels = Math.min(size * size, Math.floor(bytes.length / 2));
+    for (let i = 0; i < pixels; i++) {
+      const c = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+      dst[i * 4] = Math.round(((c >> 11) & 0x1f) * 255 / 31);
+      dst[i * 4 + 1] = Math.round(((c >> 5) & 0x3f) * 255 / 63);
+      dst[i * 4 + 2] = Math.round((c & 0x1f) * 255 / 31);
+      dst[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas.toDataURL('image/jpeg', 0.92);
+  }
+
+  function handleBleCoverLine(parts) {
+    const sub = parts[1];
+    if (sub === 'NONE') {
+      const path = parts.slice(2).join('|');
+      state.coverRx = null;
+      setNetRateUi('idle', 0);
+      if (path) state.coverCache.set(path, { status: 'none', url: '' });
+      if (!path || path === state.trackPath) applyCoverImage('');
+      return;
+    }
+    if (sub === 'START') {
+      const mime = parts[2] || 'image/jpeg';
+      const totalBytes = parseInt(parts[3], 10) || 0;
+      const path = parts.slice(4).join('|');
+      state.coverRx = {
+        path,
+        mime,
+        totalBytes,
+        chunks: [],
+        receivedBytes: 0,
+        lastTick: Date.now(),
+        lastBytes: 0,
+      };
+      return;
+    }
+    if (sub === 'D' && state.coverRx) {
+      const b64 = parts[2] || '';
+      if (!b64) return;
+      state.coverRx.chunks.push(b64);
+      state.coverRx.receivedBytes += Math.floor((b64.length * 3) / 4);
+      const now = Date.now();
+      if (now - state.coverRx.lastTick >= 220) {
+        const kbps =
+          ((state.coverRx.receivedBytes - state.coverRx.lastBytes) / 1024) /
+          ((now - state.coverRx.lastTick) / 1000);
+        setNetRateUi('up', Math.max(1, kbps));
+        state.coverRx.lastTick = now;
+        state.coverRx.lastBytes = state.coverRx.receivedBytes;
+      }
+      return;
+    }
+    if (sub === 'END' && state.coverRx) {
+      const rx = state.coverRx;
+      state.coverRx = null;
+      setNetRateUi('idle', 0);
+      try {
+        const bytes = base64ToBytes(rx.chunks.join(''));
+        let url = '';
+        if (rx.mime === 'image/x-rgb565-80') {
+          url = rgb565ToDataUrl(bytes, 80);
+        } else {
+          url = URL.createObjectURL(new Blob([bytes], { type: rx.mime || 'image/jpeg' }));
+        }
+        if (rx.path) state.coverCache.set(rx.path, { status: 'ok', url });
+        if (rx.path === state.trackPath) {
+          applyCoverImage(url);
+        }
+      } catch (err) {
+        console.warn('[BLE cover decode]', err);
+      }
+    }
+  }
+
+  async function fetchCoverViaWifi(path) {
+    if (!state.wifiBase) return { status: 'unavailable' };
+    if (location.protocol === 'https:' && /^http:\/\//i.test(state.wifiBase)) {
+      return { status: 'unavailable' };
+    }
+    try {
+      const res = await wifiFetch(
+        `${state.wifiBase}/api/cover?path=${encodeURIComponent(path)}`,
+        {},
+        15000
+      );
+      if (res.status === 404) return { status: 'none' };
+      if (!res.ok) return { status: 'unavailable' };
+
+      const mime = res.headers.get('content-type') || 'image/jpeg';
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        let lastTick = Date.now();
+        let lastBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastTick >= 180) {
+            const kbps = ((received - lastBytes) / 1024) / ((now - lastTick) / 1000);
+            setNetRateUi('up', Math.max(1, kbps));
+            lastTick = now;
+            lastBytes = received;
+          }
+        }
+        setNetRateUi('idle', 0);
+        const url = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        return { status: 'ok', url };
+      }
+      const blob = await res.blob();
+      return { status: 'ok', url: URL.createObjectURL(blob) };
+    } catch (_) {
+      setNetRateUi('idle', 0);
+      return { status: 'unavailable' };
+    }
+  }
+
+  async function loadCoverForTrack(path) {
+    if (!path) {
+      applyCoverImage('');
+      return;
+    }
+    const cached = state.coverCache.get(path);
+    if (cached) {
+      applyCoverImage(cached.status === 'ok' ? cached.url : '');
+      return;
+    }
+
+    // Clear stale cover while fetching the new track's cover
+    applyCoverImage('');
+
+    // 1. Dynamic Priority: Prefer Wi-Fi if Wi-Fi is online or recently reachable
+    const canTryWifi =
+      Boolean(state.wifiBase) &&
+      !(location.protocol === 'https:' && /^http:\/\//i.test(state.wifiBase)) &&
+      (state.wifiOnline || (Date.now() - state.lastWifiCoverFailMs) > 15000);
+
+    if (canTryWifi) {
+      const wifiRes = await fetchCoverViaWifi(path);
+      if (wifiRes.status === 'ok') {
+        state.wifiOnline = true;
+        state.coverCache.set(path, { status: 'ok', url: wifiRes.url });
+        if (state.trackPath === path) applyCoverImage(wifiRes.url);
+        return;
+      }
+      if (wifiRes.status === 'none') {
+        state.wifiOnline = true;
+        state.coverCache.set(path, { status: 'none', url: '' });
+        return;
+      }
+      // Wi-Fi unreachable -> mark offline and fall back to BLE
+      state.wifiOnline = false;
+      state.lastWifiCoverFailMs = Date.now();
+    }
+
+    // 2. Fallback: Fetch over Bluetooth (BLE) when Wi-Fi is unavailable
+    if (state.authorized && state.trackPath === path) {
+      sendCmd('COVER:' + path);
     }
   }
 
@@ -576,16 +1048,220 @@
     return btn;
   }
 
+  let bleFileOpResolver = null;
+  function runBleFileOp(cmd, timeoutMs = 8000) {
+    const task = () =>
+      new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (bleFileOpResolver === done) {
+            bleFileOpResolver = null;
+            resolve(false);
+          }
+        }, timeoutMs);
+        const done = (ok) => {
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        bleFileOpResolver = done;
+        sendCmd(cmd);
+      });
+    const p = state.bleFileOpQueue.then(task, task);
+    state.bleFileOpQueue = p.catch(() => {});
+    return p;
+  }
+
+  function deletePathViaBle(path) {
+    return runBleFileOp('DEL:' + path, 8000);
+  }
+
+  async function execFileOp(kind, fromPath, toPath = '') {
+    const canWifi =
+      state.wifiOnline &&
+      state.wifiBase &&
+      !(location.protocol === 'https:' && /^http:\/\//i.test(state.wifiBase));
+    if (canWifi) {
+      try {
+        let url = '';
+        if (kind === 'del') {
+          url = `${state.wifiBase}/api/delete?path=${encodeURIComponent(fromPath)}`;
+        } else if (kind === 'ren') {
+          url = `${state.wifiBase}/api/rename?from=${encodeURIComponent(fromPath)}&to=${encodeURIComponent(toPath)}`;
+        } else if (kind === 'cp') {
+          url = `${state.wifiBase}/api/copy?from=${encodeURIComponent(fromPath)}&to=${encodeURIComponent(toPath)}`;
+        }
+        const timeoutMs = kind === 'cp' ? 30000 : 10000;
+        const res = await wifiFetch(url, { method: 'POST' }, timeoutMs);
+        if (res.ok) return true;
+      } catch (_) {
+        // fallback to BLE
+      }
+    }
+    if (state.authorized) {
+      if (kind === 'del') return runBleFileOp('DEL:' + fromPath, 8000);
+      if (kind === 'ren') return runBleFileOp(`REN:${fromPath}|${toPath}`, 8000);
+      if (kind === 'cp') return runBleFileOp(`CP:${fromPath}|${toPath}`, 25000);
+    }
+    return false;
+  }
+
+  function updateDirBatchUi() {
+    const cnt = state.dirSelected.size;
+    const delBtn = $('dirBatchDelBtn');
+    const allBtn = $('dirSelectAllBtn');
+    if (delBtn) {
+      delBtn.style.display = cnt > 0 ? 'inline-flex' : 'none';
+      delBtn.textContent = `批量删除 (${cnt})`;
+    }
+    if (allBtn) {
+      const allChecked = state.dirItems.length > 0 && cnt === state.dirItems.length;
+      allBtn.textContent = allChecked ? '取消全选' : '全选';
+    }
+  }
+
   function renderDirList() {
     const wrap = $('dirList');
     wrap.innerHTML = '';
     if (state.dirItems.length === 0) {
       wrap.innerHTML = '<div class="empty-state">此文件夹暂无可播放歌曲</div>';
+      updateDirBatchUi();
       return;
     }
     for (const item of state.dirItems) {
-      wrap.appendChild(createTrackRow(item, item.isDir ? '文件夹' : ''));
+      const row = document.createElement('div');
+      const isPlaying = !item.isDir && state.trackPath && item.path === state.trackPath;
+      row.className =
+        'list-item' +
+        (isPlaying ? ' playing' : '') +
+        (state.dirSelected.has(item.path) ? ' selected' : '');
+
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'wifi-chk';
+      chk.checked = state.dirSelected.has(item.path);
+      chk.addEventListener('click', (e) => e.stopPropagation());
+      chk.addEventListener('change', () => {
+        if (chk.checked) state.dirSelected.add(item.path);
+        else state.dirSelected.delete(item.path);
+        row.classList.toggle('selected', chk.checked);
+        updateDirBatchUi();
+      });
+
+      const icon = document.createElement('div');
+      icon.className = 'item-icon' + (item.isDir ? ' folder' : '');
+      if (isPlaying && state.playing) {
+        icon.innerHTML = '<div class="mini-eq"><span></span><span></span><span></span></div>';
+      } else if (item.isDir) {
+        icon.innerHTML =
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>';
+      } else {
+        icon.innerHTML =
+          '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+      }
+
+      const body = document.createElement('div');
+      body.className = 'item-body';
+      body.style.cursor = 'pointer';
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      title.textContent = item.title || item.name;
+      body.appendChild(title);
+      const sub = document.createElement('div');
+      sub.className = 'item-sub';
+      sub.textContent = item.isDir ? '文件夹' : (item.codec || 'AUDIO');
+      body.appendChild(sub);
+
+      const openOrPlay = () => {
+        if (item.isDir) {
+          requestDir(item.path);
+        } else {
+          if (!state.authorized) {
+            showToast('请先连接蓝牙');
+            return;
+          }
+          sendCmd('PLAY:' + item.path);
+          showToast('正在播放: ' + (item.title || item.name));
+          if (!isWideViewport()) switchMobileTab('player');
+        }
+      };
+      icon.style.cursor = 'pointer';
+      icon.addEventListener('click', openOrPlay);
+      body.addEventListener('click', openOrPlay);
+
+      const ops = document.createElement('div');
+      ops.className = 'file-ops';
+
+      const mv = document.createElement('button');
+      mv.type = 'button';
+      mv.className = 'op-btn';
+      mv.textContent = '移动';
+      mv.addEventListener('click', async () => {
+        const dest = prompt(`将「${item.name}」移动到哪个目录？（如 / 或 /歌单）`, parentDirOf(state.currentDir));
+        if (!dest || !dest.trim()) return;
+        let d = dest.trim();
+        if (!d.startsWith('/')) d = '/' + d;
+        if (d.length > 1 && d.endsWith('/')) d = d.slice(0, -1);
+        const to = (d === '/' ? '' : d) + '/' + item.name;
+        showToast('正在移动…');
+        const ok = await execFileOp('ren', item.path, to);
+        showToast(ok ? `已移动到 ${d}` : '移动失败，请确认目标目录存在');
+        if (ok) requestDir(state.currentDir);
+      });
+      ops.appendChild(mv);
+
+      const cp = document.createElement('button');
+      cp.type = 'button';
+      cp.className = 'op-btn';
+      cp.textContent = '复制';
+      cp.addEventListener('click', async () => {
+        const defaultTo =
+          (state.currentDir === '/' ? '' : state.currentDir) + '/副本_' + item.name;
+        const to = prompt(`将「${item.name}」复制到目标路径（含文件名或目标目录）：`, defaultTo);
+        if (!to || !to.trim()) return;
+        let dst = to.trim();
+        if (!dst.startsWith('/')) dst = '/' + dst;
+        if (dst.endsWith('/')) dst += item.name;
+        showToast('正在复制（大文件请稍候）…');
+        const ok = await execFileOp('cp', item.path, dst);
+        showToast(ok ? '复制完成' : '复制失败');
+        if (ok) requestDir(state.currentDir);
+      });
+      ops.appendChild(cp);
+
+      const rn = document.createElement('button');
+      rn.type = 'button';
+      rn.className = 'op-btn';
+      rn.textContent = '重命名';
+      rn.addEventListener('click', async () => {
+        const nn = prompt('请输入新名称:', item.name);
+        if (!nn || !nn.trim() || nn.trim() === item.name) return;
+        const to = (state.currentDir === '/' ? '' : state.currentDir) + '/' + nn.trim();
+        showToast('正在重命名…');
+        const ok = await execFileOp('ren', item.path, to);
+        showToast(ok ? '重命名完成' : '重命名失败');
+        if (ok) requestDir(state.currentDir);
+      });
+      ops.appendChild(rn);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'op-btn del';
+      del.textContent = '删除';
+      del.addEventListener('click', async () => {
+        if (!confirm(`确定删除「${item.name}」吗？`)) return;
+        showToast('正在删除…');
+        const ok = await execFileOp('del', item.path);
+        showToast(ok ? '已删除' : '删除失败');
+        if (ok) requestDir(state.currentDir);
+      });
+      ops.appendChild(del);
+
+      row.appendChild(chk);
+      row.appendChild(icon);
+      row.appendChild(body);
+      row.appendChild(ops);
+      wrap.appendChild(row);
     }
+    updateDirBatchUi();
   }
 
   function matchesCodecFilter(codec) {
@@ -633,7 +1309,7 @@
 
   function applyLayoutPanels() {
     const wide = isWideViewport();
-    const panels = ['player', 'search', 'library', 'dsp'];
+    const panels = ['player', 'search', 'library', 'dsp', 'wifi'];
     panels.forEach((p) => {
       const el = $('panel-' + p);
       if (!el) return;
@@ -652,9 +1328,39 @@
     });
   }
 
+  function saveActiveTabs() {
+    try {
+      localStorage.setItem(
+        ACTIVE_TAB_KEY,
+        JSON.stringify({ mobile: state.activeMobileTab, work: state.activeWorkTab })
+      );
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function loadActiveTabs() {
+    const validMobile = ['player', 'search', 'library', 'dsp', 'wifi'];
+    const validWork = ['search', 'library', 'dsp', 'wifi'];
+    try {
+      const raw = localStorage.getItem(ACTIVE_TAB_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && validMobile.includes(saved.mobile)) {
+        state.activeMobileTab = saved.mobile;
+      }
+      if (saved && validWork.includes(saved.work)) {
+        state.activeWorkTab = saved.work;
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
   function switchMobileTab(name) {
     state.activeMobileTab = name;
     if (name !== 'player') state.activeWorkTab = name;
+    saveActiveTabs();
     applyLayoutPanels();
     if (name === 'library' && state.authorized && state.dirItems.length === 0 && !state.loadingDir) {
       requestDir(state.currentDir);
@@ -664,6 +1370,7 @@
   function switchWorkTab(name) {
     state.activeWorkTab = name;
     state.activeMobileTab = name;
+    saveActiveTabs();
     applyLayoutPanels();
     if (name === 'library' && state.authorized && state.dirItems.length === 0 && !state.loadingDir) {
       requestDir(state.currentDir);
@@ -779,6 +1486,30 @@
     maskSlider.addEventListener('change', commitMask);
     maskSlider.addEventListener('pointerup', commitMask);
 
+    // Client Bluetooth nickname (shown in ESP32 Bluetooth device list)
+    const saveNameBtn = $('saveClientNameBtn');
+    const nameInput = $('clientNameInput');
+    if (saveNameBtn && nameInput) {
+      const applyName = () => {
+        const val = nameInput.value.replace(/[\r\n|]/g, ' ').trim();
+        if (!val) {
+          localStorage.removeItem(CLIENT_NAME_KEY);
+          state.clientName = detectDefaultClientName();
+          nameInput.value = state.clientName;
+          showToast('已清除自定义备注（下次重连将读取系统蓝牙名）');
+        } else {
+          state.clientName = val;
+          localStorage.setItem(CLIENT_NAME_KEY, val);
+          sendHelloName(true);
+          showToast(state.connected ? `已同步备注名: ${state.clientName}` : `已保存备注名: ${state.clientName}`);
+        }
+      };
+      saveNameBtn.addEventListener('click', applyName);
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') applyName();
+      });
+    }
+
     // Search & codec filter chips
     $('searchInput').addEventListener('input', renderSearchResults);
     $('searchClear').addEventListener('click', () => {
@@ -795,6 +1526,696 @@
     });
     $('syncIndexBtn').addEventListener('click', requestGlobalIndex);
     $('refreshDirBtn').addEventListener('click', () => requestDir(state.currentDir));
+    $('dirSelectAllBtn').addEventListener('click', () => {
+      if (!state.dirItems.length) return;
+      const allSel = state.dirSelected.size === state.dirItems.length;
+      state.dirSelected.clear();
+      if (!allSel) {
+        for (const it of state.dirItems) {
+          state.dirSelected.add(it.path);
+        }
+      }
+      renderDirList();
+    });
+    $('dirBatchDelBtn').addEventListener('click', async () => {
+      const paths = Array.from(state.dirSelected);
+      if (!paths.length) return;
+      if (!state.authorized && !state.wifiOnline) {
+        showToast('请先连接蓝牙或 Wi-Fi');
+        return;
+      }
+      if (!confirm(`确定批量删除选中的 ${paths.length} 个文件/文件夹吗？此操作不可恢复。`)) return;
+      let okCount = 0;
+      for (let i = 0; i < paths.length; i++) {
+        showToast(`正在删除 (${i + 1}/${paths.length})…`);
+        const ok = await execFileOp('del', paths[i]);
+        if (ok) {
+          okCount++;
+          state.allTracks = state.allTracks.filter(
+            (t) => t.path !== paths[i] && !t.path.startsWith(paths[i] + '/')
+          );
+        }
+      }
+      saveCachedIndex();
+      $('sideTrackCount').textContent = `${state.allTracks.length} 首`;
+      state.dirSelected.clear();
+      updateDirBatchUi();
+      showToast(`批量删除完成 (${okCount}/${paths.length})`);
+      renderSearchResults();
+      if (state.authorized) requestDir(state.currentDir);
+    });
+
+    // ---- Wi-Fi File Manager (Dual-Mode Extension) ----
+    function normalizeWifiBase(raw) {
+      let s = String(raw || '').trim();
+      if (!s) return '';
+      if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+      return s.replace(/\/+$/, '');
+    }
+
+    function fmtBytes(b) {
+      if (b < 1024) return `${b} B`;
+      if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+      return `${(b / 1048576).toFixed(2)} MB`;
+    }
+
+    function renderWifiCrumbs() {
+      const wrap = $('wifiCrumbs');
+      wrap.innerHTML = '';
+      const segs = state.wifiDir.split('/').filter(Boolean);
+      const crumbs = [{ label: '根目录', path: '/' }];
+      let acc = '';
+      for (const s of segs) {
+        acc += '/' + s;
+        crumbs.push({ label: s, path: acc });
+      }
+      crumbs.forEach((c, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'crumb-btn' + (i === crumbs.length - 1 ? ' current' : '');
+        b.textContent = c.label;
+        b.addEventListener('click', () => loadWifiDir(c.path));
+        b.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          b.style.borderColor = '#38bdf8';
+        });
+        b.addEventListener('dragleave', () => {
+          b.style.borderColor = '';
+        });
+        b.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          b.style.borderColor = '';
+          const srcPath = e.dataTransfer.getData('text/espune-path');
+          const srcName = e.dataTransfer.getData('text/espune-name');
+          if (srcPath && srcName) {
+            await moveWifiItem(srcPath, srcName, c.path);
+          }
+        });
+        wrap.appendChild(b);
+      });
+    }
+
+    async function moveWifiItem(fromPath, itemName, targetDirRaw) {
+      if (!state.wifiBase || !fromPath || !itemName) return;
+      let targetDir = String(targetDirRaw || '/').trim();
+      if (!targetDir.startsWith('/')) targetDir = '/' + targetDir;
+      if (targetDir.length > 1 && targetDir.endsWith('/')) targetDir = targetDir.slice(0, -1);
+      const toPath = (targetDir === '/' ? '' : targetDir) + '/' + itemName;
+      if (toPath === fromPath) return;
+      try {
+        const res = await wifiFetch(
+          `${state.wifiBase}/api/rename?from=${encodeURIComponent(fromPath)}&to=${encodeURIComponent(toPath)}`,
+          { method: 'POST' }
+        );
+        const d = await res.json().catch(() => ({ ok: res.ok }));
+        if (res.ok && d.ok !== false) {
+          showToast(`已移动到 ${targetDir}`);
+          loadWifiDir(state.wifiDir);
+        } else {
+          showToast('移动失败，请确认目标目录存在');
+        }
+      } catch (_) {
+        showToast('移动失败，请检查 Wi-Fi 连接');
+      }
+    }
+
+    async function loadWifiInfo() {
+      if (!state.wifiBase) return false;
+      try {
+        const res = await wifiFetch(`${state.wifiBase}/api/info`, {}, 4000);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        state.wifiOnline = true;
+        updateNetBadgeVisibility();
+        const totalGb = d.totalMB >= 1024 ? `${(d.totalMB / 1024).toFixed(0)}G` : `${d.totalMB}M`;
+        const usedTxt =
+          d.usedMB >= 1024 ? `${(d.usedMB / 1024).toFixed(1)}G` : `${d.usedMB || 0}M`;
+        $('wifiStoragePill').textContent = d.usedMB > 0 ? `TF ${usedTxt} / ${totalGb}` : `TF ${totalGb}`;
+        setWifiHint(`已连接 ${d.mode} (${d.ssid} · ${d.ip})`);
+        if (state.trackPath && !state.coverCache.has(state.trackPath)) {
+          loadCoverForTrack(state.trackPath);
+        }
+        return true;
+      } catch (err) {
+        state.wifiOnline = false;
+        updateNetBadgeVisibility();
+        $('wifiStoragePill').textContent = '连接失败';
+        if (location.protocol === 'https:') {
+          setWifiHint(
+            '当前页面是 HTTPS，浏览器会拦截访问局域网 HTTP。请直接点击右侧「设备直连页」打开内置文件管理器！',
+            'warn'
+          );
+        } else {
+          setWifiHint('无法连接到 Espune Wi-Fi，请确认已在设备「设置 → Wi-Fi 管理」中开启并核对 IP。', 'error');
+        }
+        return false;
+      }
+    }
+
+    window.__espuneLoadWifi = async (dir = '/') => {
+      if (await loadWifiInfo()) {
+        await loadWifiDir(dir);
+      }
+    };
+
+    function updateWifiBatchUi() {
+      const cnt = state.wifiSelected.size;
+      const delBtn = $('wifiBatchDelBtn');
+      const allBtn = $('wifiSelectAllBtn');
+      if (delBtn) {
+        delBtn.style.display = cnt > 0 ? 'inline-flex' : 'none';
+        delBtn.textContent = `批量删除 (${cnt})`;
+      }
+      if (allBtn) {
+        const allChecked = state.wifiItems.length > 0 && cnt === state.wifiItems.length;
+        allBtn.textContent = allChecked ? '取消全选' : '全选';
+      }
+    }
+
+    async function loadWifiDir(dirPath) {
+      if (!state.wifiBase) return;
+      state.wifiDir = dirPath || '/';
+      state.wifiSelected.clear();
+      updateWifiBatchUi();
+      renderWifiCrumbs();
+      $('wifiFileList').innerHTML = '<div class="empty-state">正在读取目录…</div>';
+      try {
+        const res = await wifiFetch(
+          `${state.wifiBase}/api/list?dir=${encodeURIComponent(state.wifiDir)}`,
+          {},
+          10000
+        );
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        state.wifiOnline = true;
+        updateNetBadgeVisibility();
+        state.wifiItems = (d.items || []).sort((a, b) =>
+          a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, 'zh-CN')
+        );
+        renderWifiList();
+      } catch (_) {
+        $('wifiFileList').innerHTML = '<div class="empty-state">读取目录失败，请确认 Wi-Fi 连接正常后点刷新</div>';
+      }
+    }
+
+    async function downloadWifiFile(fullPath, fileName) {
+      if (!state.wifiBase) return;
+      const dlUrl = `${state.wifiBase}/api/download?path=${encodeURIComponent(fullPath)}`;
+      showToast(`正在下载: ${fileName}`);
+      try {
+        const res = await fetch(dlUrl);
+        if (!res.ok) throw new Error('download failed');
+        if (!res.body || typeof res.body.getReader !== 'function') {
+          window.open(dlUrl, '_blank');
+          return;
+        }
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        let lastTick = Date.now();
+        let lastBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastTick >= 200) {
+            const kbps = ((received - lastBytes) / 1024) / ((now - lastTick) / 1000);
+            setNetRateUi('up', Math.max(1, kbps));
+            lastTick = now;
+            lastBytes = received;
+          }
+        }
+        setNetRateUi('idle', 0);
+        const blob = new Blob(chunks);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast(`下载完成: ${fileName}`);
+      } catch (_) {
+        setNetRateUi('idle', 0);
+        // Direct browser download fallback (avoids CORS / stream restrictions)
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = fileName;
+        a.target = '_blank';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    }
+
+    function renderWifiList() {
+      const wrap = $('wifiFileList');
+      wrap.innerHTML = '';
+      if (!state.wifiItems.length) {
+        wrap.innerHTML = '<div class="empty-state">此文件夹为空，拖拽文件到上方即可上传</div>';
+        return;
+      }
+      for (const it of state.wifiItems) {
+        const full = (state.wifiDir === '/' ? '' : state.wifiDir) + '/' + it.name;
+        const row = document.createElement('div');
+        row.className = 'list-item' + (state.wifiSelected.has(full) ? ' selected' : '');
+        row.draggable = true;
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'wifi-chk';
+        chk.checked = state.wifiSelected.has(full);
+        chk.addEventListener('click', (e) => e.stopPropagation());
+        chk.addEventListener('change', () => {
+          if (chk.checked) state.wifiSelected.add(full);
+          else state.wifiSelected.delete(full);
+          row.classList.toggle('selected', chk.checked);
+          updateWifiBatchUi();
+        });
+        row.addEventListener('dragstart', (e) => {
+          e.dataTransfer.setData('text/espune-path', full);
+          e.dataTransfer.setData('text/espune-name', it.name);
+        });
+        if (it.dir) {
+          row.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            row.style.borderColor = '#38bdf8';
+          });
+          row.addEventListener('dragleave', () => {
+            row.style.borderColor = '';
+          });
+          row.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            row.style.borderColor = '';
+            const srcPath = e.dataTransfer.getData('text/espune-path');
+            const srcName = e.dataTransfer.getData('text/espune-name');
+            if (srcPath && srcName && srcPath !== full) {
+              await moveWifiItem(srcPath, srcName, full);
+            }
+          });
+        }
+
+        const icon = document.createElement('div');
+        icon.className = 'item-icon' + (it.dir ? ' folder' : '');
+        icon.innerHTML = it.dir
+          ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>'
+          : '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+        const body = document.createElement('div');
+        body.className = 'item-body';
+        body.style.cursor = 'pointer';
+        const title = document.createElement('div');
+        title.className = 'item-title';
+        title.textContent = it.name;
+        const sub = document.createElement('div');
+        sub.className = 'item-sub';
+        sub.textContent = it.dir ? '文件夹 · 点击进入' : fmtBytes(it.size || 0);
+        body.appendChild(title);
+        body.appendChild(sub);
+        body.addEventListener('click', () => {
+          if (it.dir) loadWifiDir(full);
+          else downloadWifiFile(full, it.name);
+        });
+
+        const ops = document.createElement('div');
+        ops.className = 'file-ops';
+
+        if (!it.dir) {
+          const dl = document.createElement('button');
+          dl.type = 'button';
+          dl.className = 'op-btn';
+          dl.textContent = '下载';
+          dl.addEventListener('click', () => downloadWifiFile(full, it.name));
+          ops.appendChild(dl);
+        }
+
+        const mv = document.createElement('button');
+        mv.type = 'button';
+        mv.className = 'op-btn';
+        mv.textContent = '移动';
+        mv.addEventListener('click', async () => {
+          const folderHint = state.wifiItems
+            .filter((x) => x.dir && x.name !== it.name)
+            .map((x) => (state.wifiDir === '/' ? '' : state.wifiDir) + '/' + x.name)
+            .slice(0, 5)
+            .join('、');
+          const hint = folderHint ? `\n当前可选子目录：${folderHint}` : '';
+          const dest = prompt(`将「${it.name}」移动到哪个目录？（如 / 或 /歌单）${hint}`, parentDirOf(state.wifiDir));
+          if (dest === null || !dest.trim()) return;
+          await moveWifiItem(full, it.name, dest.trim());
+        });
+        ops.appendChild(mv);
+
+        const cp = document.createElement('button');
+        cp.type = 'button';
+        cp.className = 'op-btn';
+        cp.textContent = '复制';
+        cp.addEventListener('click', async () => {
+          const defaultTo = (state.wifiDir === '/' ? '' : state.wifiDir) + '/副本_' + it.name;
+          const to = prompt(`将「${it.name}」复制到目标路径:`, defaultTo);
+          if (!to || !to.trim()) return;
+          let dst = to.trim();
+          if (!dst.startsWith('/')) dst = '/' + dst;
+          if (dst.endsWith('/')) dst += it.name;
+          showToast('正在复制…');
+          try {
+            const res = await wifiFetch(
+              `${state.wifiBase}/api/copy?from=${encodeURIComponent(full)}&to=${encodeURIComponent(dst)}`,
+              { method: 'POST' },
+              30000
+            );
+            showToast(res.ok ? '复制完成' : '复制失败');
+            if (res.ok) loadWifiDir(state.wifiDir);
+          } catch (_) {
+            showToast('复制超时或网络断开');
+          }
+        });
+        ops.appendChild(cp);
+
+        const rn = document.createElement('button');
+        rn.type = 'button';
+        rn.className = 'op-btn';
+        rn.textContent = '重命名';
+        rn.addEventListener('click', async () => {
+          const nn = prompt('请输入新名称:', it.name);
+          if (!nn || !nn.trim() || nn.trim() === it.name) return;
+          const to = (state.wifiDir === '/' ? '' : state.wifiDir) + '/' + nn.trim();
+          try {
+            const res = await wifiFetch(
+              `${state.wifiBase}/api/rename?from=${encodeURIComponent(full)}&to=${encodeURIComponent(to)}`,
+              { method: 'POST' },
+              10000
+            );
+            showToast(res.ok ? '重命名完成' : '重命名失败');
+            if (res.ok) loadWifiDir(state.wifiDir);
+          } catch (_) {
+            showToast('重命名失败，请检查 Wi-Fi 连接');
+          }
+        });
+        ops.appendChild(rn);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'op-btn del';
+        del.textContent = '删除';
+        del.addEventListener('click', async () => {
+          if (!confirm(`确定删除「${it.name}」吗？`)) return;
+          try {
+            const res = await wifiFetch(
+              `${state.wifiBase}/api/delete?path=${encodeURIComponent(full)}`,
+              { method: 'POST' },
+              10000
+            );
+            if (res.ok) {
+              state.allTracks = state.allTracks.filter(
+                (t) => t.path !== full && !t.path.startsWith(full + '/')
+              );
+              saveCachedIndex();
+              $('sideTrackCount').textContent = `${state.allTracks.length} 首`;
+              renderSearchResults();
+              showToast('已删除');
+              loadWifiDir(state.wifiDir);
+              loadWifiInfo();
+            } else {
+              showToast('删除失败');
+            }
+          } catch (_) {
+            showToast('删除失败，请检查 Wi-Fi 连接');
+          }
+        });
+        ops.appendChild(del);
+
+        row.appendChild(chk);
+        row.appendChild(icon);
+        row.appendChild(body);
+        row.appendChild(ops);
+        wrap.appendChild(row);
+      }
+      updateWifiBatchUi();
+    }
+
+    async function uploadWifiFiles(files) {
+      if (!files || !files.length) return;
+      if (!state.wifiBase) {
+        showToast('请先填写并连接 Espune Wi-Fi 地址');
+        return;
+      }
+      $('wifiProgWrap').classList.add('show');
+      let okCount = 0;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const ok = await new Promise((resolve) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open(
+            'POST',
+            `${state.wifiBase}/api/upload?dir=${encodeURIComponent(state.wifiDir)}&name=${encodeURIComponent(f.name)}&size=${encodeURIComponent(String(f.size || 0))}`
+          );
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          const t0 = Date.now();
+          let lastTick = t0;
+          let lastLoaded = 0;
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const pct = Math.round((e.loaded * 100) / e.total);
+              const now = Date.now();
+              const instKbps =
+                now > lastTick
+                  ? Math.round(((e.loaded - lastLoaded) / 1024) / ((now - lastTick) / 1000))
+                  : Math.round((e.loaded / 1024) / Math.max(0.1, (now - t0) / 1000));
+              if (now - lastTick >= 200) {
+                lastTick = now;
+                lastLoaded = e.loaded;
+              }
+              setNetRateUi('down', Math.max(1, instKbps));
+              $('wifiProgBar').style.width = `${pct}%`;
+              $('wifiUpText').textContent = `(${i + 1}/${files.length}) 上传 ${f.name} · ${pct}% · ${fmtNetRate(instKbps)}`;
+            }
+          };
+          xhr.onload = () => {
+            setNetRateUi('idle', 0);
+            resolve(xhr.status >= 200 && xhr.status < 300);
+          };
+          xhr.onerror = () => {
+            setNetRateUi('idle', 0);
+            resolve(false);
+          };
+          xhr.send(f);
+        });
+        if (ok) okCount++;
+        else showToast(`上传失败: ${f.name}`);
+      }
+      $('wifiUpText').textContent = `上传完成（成功 ${okCount}/${files.length} 个文件）`;
+      $('wifiProgBar').style.width = okCount === files.length ? '100%' : '0%';
+      loadWifiDir(state.wifiDir);
+      loadWifiInfo();
+    }
+
+    // Restore last Wi-Fi base URL (default to AP IP 192.168.4.1 which works on all OSes without mDNS)
+    const savedBase = localStorage.getItem(WIFI_BASE_KEY) || 'http://192.168.4.1';
+    $('wifiBaseInput').value = savedBase;
+    state.wifiBase = normalizeWifiBase(savedBase);
+
+    async function probeWifiBase(baseUrl) {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 1800);
+      try {
+        const res = await fetch(`${baseUrl}/api/info`, { signal: ac.signal });
+        clearTimeout(t);
+        return res.ok;
+      } catch (_) {
+        clearTimeout(t);
+        return false;
+      }
+    }
+
+    $('wifiConnectBtn').addEventListener('click', async () => {
+      state.wifiBase = normalizeWifiBase($('wifiBaseInput').value);
+      if (!state.wifiBase) return;
+      localStorage.setItem(WIFI_BASE_KEY, state.wifiBase);
+      if (await loadWifiInfo()) {
+        loadWifiDir('/');
+        return;
+      }
+      // Auto-fallback to Espune-WiFi AP IP (192.168.4.1) if user entered espune.local or stale IP
+      if (state.wifiBase !== 'http://192.168.4.1' && (await probeWifiBase('http://192.168.4.1'))) {
+        state.wifiBase = 'http://192.168.4.1';
+        $('wifiBaseInput').value = state.wifiBase;
+        localStorage.setItem(WIFI_BASE_KEY, state.wifiBase);
+        if (await loadWifiInfo()) {
+          loadWifiDir('/');
+        }
+      }
+    });
+
+    const remoteWifiBtn = $('wifiRemoteToggleBtn');
+    if (remoteWifiBtn) {
+      remoteWifiBtn.addEventListener('click', () => {
+        if (!state.authorized) {
+          showToast('请先连接蓝牙');
+          return;
+        }
+        if (state.wifiOnline) {
+          sendCmd('WIFIOFF');
+          showToast('已发送关闭 Wi-Fi 指令');
+        } else {
+          sendCmd('WIFION');
+          showToast('正在通过蓝牙开启设备 Wi-Fi…');
+          setWifiHint('ESP32 正在连接已保存路由器，连接成功后将自动回传 IP 并刷新目录…');
+        }
+      });
+    }
+
+    $('wifiOpenNativeBtn').addEventListener('click', async () => {
+      let target = normalizeWifiBase($('wifiBaseInput').value) || 'http://192.168.4.1';
+      if (!state.wifiOnline && target !== 'http://192.168.4.1' && (await probeWifiBase('http://192.168.4.1'))) {
+        target = 'http://192.168.4.1';
+        $('wifiBaseInput').value = target;
+        state.wifiBase = target;
+      }
+      localStorage.setItem(WIFI_BASE_KEY, target);
+      window.open(target, '_blank');
+    });
+
+    $('wifiSetupToggleBtn').addEventListener('click', () => {
+      const box = $('wifiSetupBox');
+      box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+    });
+
+    $('wifiSaveCredsBtn').addEventListener('click', async () => {
+      const ssid = $('wifiSsidIn').value.trim();
+      const pass = $('wifiPassIn').value;
+      if (!ssid) {
+        showToast('请输入 Wi-Fi 名称');
+        return;
+      }
+      if (/[-_\s]5g$/i.test(ssid)) {
+        setWifiHint('注意：ESP32-S3 仅支持 2.4 GHz Wi-Fi，不支持 5G 频段！请改为家里 2.4G Wi-Fi 名称。', 'warn');
+      }
+      // Prefer BLE provisioning when Bluetooth is connected (no need to join Espune-WiFi AP first!)
+      if (state.authorized) {
+        await sendCmd(`WIFICFG:${ssid.replace(/\|/g, '')}|${pass.replace(/\|/g, '')}`);
+        setTimeout(() => {
+          if (state.authorized && confirm('已通过蓝牙保存 Wi-Fi！是否立即让 ESP32 开启 Wi-Fi 传歌并连上路由器？')) {
+            sendCmd('WIFION');
+          }
+        }, 350);
+        return;
+      }
+      // Fallback: HTTP provisioning when connected directly to Espune Wi-Fi / AP
+      if (!state.wifiBase) {
+        showToast('请先连接蓝牙，或连上 Espune-WiFi 热点');
+        return;
+      }
+      try {
+        const res = await wifiFetch(
+          `${state.wifiBase}/api/wifi?ssid=${encodeURIComponent(ssid)}&pass=${encodeURIComponent(pass)}`,
+          { method: 'POST' },
+          6000
+        );
+        showToast(res.ok ? '已保存家用 Wi-Fi，设备正在重连…' : '保存失败');
+      } catch (_) {
+        showToast('保存失败，请先连接蓝牙或设备 Wi-Fi');
+      }
+    });
+
+    $('wifiSelectAllBtn').addEventListener('click', () => {
+      if (!state.wifiItems.length) return;
+      const allSelected = state.wifiSelected.size === state.wifiItems.length;
+      state.wifiSelected.clear();
+      if (!allSelected) {
+        for (const it of state.wifiItems) {
+          const full = (state.wifiDir === '/' ? '' : state.wifiDir) + '/' + it.name;
+          state.wifiSelected.add(full);
+        }
+      }
+      renderWifiList();
+    });
+
+    $('wifiBatchDelBtn').addEventListener('click', async () => {
+      const paths = Array.from(state.wifiSelected);
+      if (!paths.length || !state.wifiBase) return;
+      if (!confirm(`确定批量删除选中的 ${paths.length} 个文件/文件夹吗？此操作不可恢复。`)) return;
+      let okCount = 0;
+      for (let i = 0; i < paths.length; i++) {
+        showToast(`正在删除 (${i + 1}/${paths.length})…`);
+        try {
+          const res = await wifiFetch(
+            `${state.wifiBase}/api/delete?path=${encodeURIComponent(paths[i])}`,
+            { method: 'POST' },
+            10000
+          );
+          if (res.ok) {
+            okCount++;
+            state.allTracks = state.allTracks.filter(
+              (t) => t.path !== paths[i] && !t.path.startsWith(paths[i] + '/')
+            );
+          }
+        } catch (_) {
+          // continue deleting remaining items
+        }
+      }
+      saveCachedIndex();
+      $('sideTrackCount').textContent = `${state.allTracks.length} 首`;
+      renderSearchResults();
+      state.wifiSelected.clear();
+      updateWifiBatchUi();
+      showToast(`批量删除完成 (${okCount}/${paths.length})`);
+      loadWifiDir(state.wifiDir);
+      loadWifiInfo();
+    });
+
+    $('wifiMkdirBtn').addEventListener('click', async () => {
+      if (!state.wifiBase) return;
+      const name = prompt('新建文件夹名称:');
+      if (!name || !name.trim()) return;
+      const p = (state.wifiDir === '/' ? '' : state.wifiDir) + '/' + name.trim();
+      try {
+        const res = await wifiFetch(
+          `${state.wifiBase}/api/mkdir?path=${encodeURIComponent(p)}`,
+          { method: 'POST' },
+          8000
+        );
+        showToast(res.ok ? '已新建目录' : '新建目录失败');
+        if (res.ok) loadWifiDir(state.wifiDir);
+      } catch (_) {
+        showToast('新建目录失败，请检查 Wi-Fi 连接');
+      }
+    });
+
+    $('wifiRefreshBtn').addEventListener('click', async () => {
+      if (!state.wifiOnline) {
+        if (await loadWifiInfo()) {
+          loadWifiDir(state.wifiDir);
+        }
+      } else {
+        loadWifiDir(state.wifiDir);
+      }
+    });
+
+    // If user refreshed while on Wi-Fi tab and has a saved address, auto-load directory immediately
+    if ((state.activeWorkTab === 'wifi' || state.activeMobileTab === 'wifi') && state.wifiBase) {
+      window.__espuneLoadWifi('/');
+    }
+
+    const wdz = $('wifiDropZone');
+    wdz.addEventListener('click', () => $('wifiFileInput').click());
+    $('wifiFileInput').addEventListener('change', (e) => {
+      uploadWifiFiles(e.target.files);
+      e.target.value = '';
+    });
+    wdz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      wdz.classList.add('over');
+    });
+    wdz.addEventListener('dragleave', () => wdz.classList.remove('over'));
+    wdz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      wdz.classList.remove('over');
+      uploadWifiFiles(e.dataTransfer.files);
+    });
 
     // PC keyboard shortcuts
     window.addEventListener('keydown', (e) => {
@@ -821,6 +2242,8 @@
   if (checkBluetoothSupport()) {
     tryAutoReconnect();
   }
+  initClientName();
+  loadActiveTabs();
   loadCachedIndex();
   bindEvents();
   applyLayoutPanels();
