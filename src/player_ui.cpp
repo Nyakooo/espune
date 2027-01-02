@@ -224,30 +224,39 @@ void PlayerUI::setBleUiState(bool connected, bool pendingApproval, bool allowSel
   bleAllowSelected_ = allowSelected;
 }
 
+void PlayerUI::setBleForgetModal(bool active, bool confirmYes, const char* targetAddr) {
+  bleForgetActive_ = active;
+  bleForgetYes_ = confirmYes;
+  if (targetAddr != nullptr) {
+    snprintf(bleForgetAddr_, sizeof(bleForgetAddr_), "%s", targetAddr);
+  } else {
+    bleForgetAddr_[0] = '\0';
+  }
+}
+
 void PlayerUI::drawBleIcon(int16_t cx, int16_t cy, uint16_t color) {
-  // Crisp 9x11 vector Bluetooth rune centered at (cx, cy)
-  canvas_.drawFastVLine(cx, cy - 5, 11, color);
-  canvas_.drawLine(cx, cy - 5, cx + 3, cy - 2, color);
-  canvas_.drawLine(cx + 3, cy - 2, cx - 3, cy + 3, color);
-  canvas_.drawLine(cx, cy + 5, cx + 3, cy + 2, color);
-  canvas_.drawLine(cx + 3, cy + 2, cx - 3, cy - 3, color);
+  // Pixel-perfect 45-degree minimalist Bluetooth glyph (7x13, zero stair-stepping)
+  canvas_.drawFastVLine(cx, cy - 6, 13, color);
+  canvas_.drawLine(cx, cy - 6, cx + 3, cy - 3, color);
+  canvas_.drawLine(cx + 3, cy - 3, cx - 3, cy + 3, color);
+  canvas_.drawLine(cx, cy + 6, cx + 3, cy + 3, color);
+  canvas_.drawLine(cx + 3, cy + 3, cx - 3, cy - 3, color);
 }
 
 void PlayerUI::drawBleStatusBadge() {
   if (!bleConnected_) return;
-  int16_t bx = 152;
-  int16_t by = 10;
+  int16_t cx = 160;
+  int16_t cy = 18;
   switch (activeScreen_) {
-    case UiScreen::Home:       bx = 150; by = 10; break;
-    case UiScreen::Browser:    bx = 172; by = 10; break;
-    case UiScreen::Player:     bx = 168; by = 9;  break;
-    case UiScreen::Effects:    bx = 118; by = 11; break;
-    case UiScreen::SystemInfo: bx = 206; by = 10; break;
+    case UiScreen::Home:       cx = 162; cy = 18; break;
+    case UiScreen::Browser:    cx = 184; cy = 18; break;
+    case UiScreen::Player:     cx = 180; cy = 17; break;
+    case UiScreen::Effects:    cx = 130; cy = 19; break;
+    case UiScreen::SystemInfo: cx = 218; cy = 18; break;
+    case UiScreen::BleDevices: cx = 218; cy = 18; break;
     default: break;
   }
-  canvas_.fillRoundRect(bx, by, 20, 16, 8, kColCard);
-  canvas_.drawRoundRect(bx, by, 20, 16, 8, kColSky);
-  drawBleIcon(bx + 10, by + 8, kColIce);
+  drawBleIcon(cx, cy, kColSky);
 }
 
 void PlayerUI::drawBleApprovalModal() {
@@ -301,9 +310,59 @@ void PlayerUI::drawBleApprovalModal() {
   drawUtf8Centered("拧选切换 · 短按确认", TFT_WIDTH / 2, my + mh - 6, kColTextMuted);
 }
 
+void PlayerUI::drawBleForgetModal() {
+  if (!bleForgetActive_) return;
+
+  uint16_t* buf = canvas_.buffer();
+  if (buf != nullptr) {
+    constexpr size_t kTotal = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT;
+    for (size_t i = 0; i < kTotal; ++i) {
+      buf[i] = (buf[i] & 0xF7DE) >> 1;
+    }
+  }
+
+  constexpr int16_t mx = 18;
+  constexpr int16_t my = 86;
+  constexpr int16_t mw = TFT_WIDTH - 36;
+  constexpr int16_t mh = 148;
+  canvas_.fillRoundRect(mx, my, mw, mh, 18, kColCard);
+  canvas_.drawRoundRect(mx, my, mw, mh, 18, kColCoral);
+  canvas_.drawRoundRect(mx + 1, my + 1, mw - 2, mh - 2, 17, kColCardBorder);
+
+  drawUtf8Centered("删除此蓝牙设备?", TFT_WIDTH / 2, my + 30, kColTextMain);
+
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColIce);
+  const int16_t addrW = static_cast<int16_t>(strlen(bleForgetAddr_) * 6);
+  canvas_.setCursor((TFT_WIDTH - addrW) / 2, my + 48);
+  canvas_.print(bleForgetAddr_);
+
+  drawUtf8Centered("删除后下次需重新授权", TFT_WIDTH / 2, my + 74, kColTextMuted);
+
+  constexpr int16_t btnY = my + 90;
+  constexpr int16_t btnW = 82;
+  constexpr int16_t btnH = 32;
+  constexpr int16_t leftX = mx + 14;
+  constexpr int16_t rightX = mx + mw - 14 - btnW;
+
+  const bool cancelSel = !bleForgetYes_;
+  const bool delSel = bleForgetYes_;
+
+  canvas_.fillRoundRect(leftX, btnY, btnW, btnH, 12, cancelSel ? kColSky : kColBgDeep);
+  canvas_.drawRoundRect(leftX, btnY, btnW, btnH, 12, cancelSel ? kColIce : kColCardBorder);
+  drawUtf8Centered("取消", leftX + btnW / 2, btnY + 22, cancelSel ? kColTextMain : kColTextSoft);
+
+  canvas_.fillRoundRect(rightX, btnY, btnW, btnH, 12, delSel ? kColCoral : kColBgDeep);
+  canvas_.drawRoundRect(rightX, btnY, btnW, btnH, 12, delSel ? kColSunny : kColCardBorder);
+  drawUtf8Centered("删除", rightX + btnW / 2, btnY + 22, delSel ? kColTextMain : kColTextSoft);
+
+  drawUtf8Centered("拧选切换 · 短按确认", TFT_WIDTH / 2, my + mh - 6, kColTextMuted);
+}
+
 void PlayerUI::finishFrame(uint32_t frameStartUs) {
   drawBleStatusBadge();
   drawBleApprovalModal();
+  drawBleForgetModal();
   const uint32_t pushStartUs = micros();
   canvas_.pushToDisplay(display_);
   const uint32_t endUs = micros();
@@ -334,6 +393,10 @@ void PlayerUI::onScreenEnter(UiScreen screen, int16_t slideDir) {
   activeScreen_ = screen;
   pageSlideSpring_.snap(static_cast<float>(slideDir * 28));
   pageSlideSpring_.setTarget(0.0f);
+  if (screen == UiScreen::BleDevices) {
+    effectsCursorSpring_.snap(44.0f);
+    effectsCursorSpring_.setTarget(44.0f);
+  }
 }
 
 void PlayerUI::triggerVolumeHud(uint8_t volumePct) {
@@ -1410,9 +1473,9 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
 
   drawUtf8("系统信息 & 设置", 16 + slideX, 27, kColTextMain);
 
-  // Compact Hardware & Storage Overview Card (y = 38..108)
-  canvas_.fillRoundRect(14 + slideX, 38, TFT_WIDTH - 28, 70, 14, kColCard);
-  canvas_.drawRoundRect(14 + slideX, 38, TFT_WIDTH - 28, 70, 14, kColCardBorder);
+  // Compact Hardware & Storage Overview Card (y = 36..98)
+  canvas_.fillRoundRect(14 + slideX, 36, TFT_WIDTH - 28, 62, 14, kColCard);
+  canvas_.drawRoundRect(14 + slideX, 36, TFT_WIDTH - 28, 62, 14, kColCardBorder);
 
   char sdLine[44];
   if (info.sdMounted) {
@@ -1423,23 +1486,23 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   } else {
     snprintf(sdLine, sizeof(sdLine), "TF: 未检测到存储卡");
   }
-  drawUtf8Clipped(sdLine, 24 + slideX, 62, 192, kColIce);
+  drawUtf8Clipped(sdLine, 24 + slideX, 58, 192, kColIce);
 
   char memLine[48];
   snprintf(memLine, sizeof(memLine), "PSRAM %luMB · SRAM %luKB",
            static_cast<unsigned long>(info.psramTotalMB),
            static_cast<unsigned long>(info.freeHeapKB));
-  drawUtf8Clipped(memLine, 24 + slideX, 92, 192, kColMint);
+  drawUtf8Clipped(memLine, 24 + slideX, 85, 192, kColMint);
 
-  // 3 Interactive Setting Pills (y = 118, 166, 214)
-  constexpr int16_t kOptTop = 118;
-  constexpr int16_t kOptStep = 48;
-  constexpr int16_t kOptH = 40;
+  // 4 Interactive Setting Pills (y = 104, 149, 194, 239)
+  constexpr int16_t kOptTop = 104;
+  constexpr int16_t kOptStep = 45;
+  constexpr int16_t kOptH = 39;
 
   sysCursorSpring_.setTarget(static_cast<float>(kOptTop + cursor * kOptStep));
   sysCursorSpring_.step(dt);
 
-  for (uint8_t i = 0; i < 3; ++i) {
+  for (uint8_t i = 0; i < 4; ++i) {
     if (i == cursor) continue;
     const int16_t y = kOptTop + i * kOptStep;
     canvas_.fillRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 13, kColCard);
@@ -1453,12 +1516,11 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   char brightLabel[36];
   snprintf(brightLabel, sizeof(brightLabel), "屏幕亮度: %u%%",
            static_cast<unsigned>(userBrightnessPct_));
-  drawUtf8Centered(brightLabel, TFT_WIDTH / 2 + slideX, kOptTop + 21,
+  drawUtf8Centered(brightLabel, TFT_WIDTH / 2 + slideX, kOptTop + 20,
                    cursor == 0 ? kColTextMain : kColTextSoft);
-  // Inline cartoon slider track for brightness
   {
     const int16_t sx = 30 + slideX;
-    const int16_t sy = kOptTop + 30;
+    const int16_t sy = kOptTop + 29;
     const int16_t sw = TFT_WIDTH - 60;
     canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
     const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * userBrightnessPct_) / 100U);
@@ -1468,24 +1530,109 @@ void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
   char maskLabel[40];
   snprintf(maskLabel, sizeof(maskLabel), "海报遮罩浓度: %u%%",
            static_cast<unsigned>(maskOpacityPct()));
-  drawUtf8Centered(maskLabel, TFT_WIDTH / 2 + slideX, kOptTop + kOptStep + 21,
+  drawUtf8Centered(maskLabel, TFT_WIDTH / 2 + slideX, kOptTop + kOptStep + 20,
                    cursor == 1 ? kColTextMain : kColTextSoft);
-  // Inline cartoon slider track for poster mask opacity
   {
     const int16_t sx = 30 + slideX;
-    const int16_t sy = kOptTop + kOptStep + 30;
+    const int16_t sy = kOptTop + kOptStep + 29;
     const int16_t sw = TFT_WIDTH - 60;
     canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
     const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * maskOpacityPct()) / 100U);
     if (fw > 0) canvas_.fillRoundRect(sx, sy, fw < 4 ? 4 : fw, 4, 2, cursor == 1 ? kColSunny : kColSky);
   }
 
-  drawUtf8Centered("重新挂载并扫描 TF 卡", TFT_WIDTH / 2 + slideX, kOptTop + 2 * kOptStep + 25,
+  char bleLabel[44];
+  if (info.bleEnabled) {
+    snprintf(bleLabel, sizeof(bleLabel), "蓝牙管理: 开 (%u连/%u记)",
+             static_cast<unsigned>(info.bleConnectedCount),
+             static_cast<unsigned>(info.bleTrustedCount));
+  } else {
+    snprintf(bleLabel, sizeof(bleLabel), "蓝牙管理: 已关闭 (省电)");
+  }
+  drawUtf8Centered(bleLabel, TFT_WIDTH / 2 + slideX, kOptTop + 2 * kOptStep + 25,
                    cursor == 2 ? kColTextMain : kColTextSoft);
+
+  drawUtf8Centered("重新挂载并扫描 TF 卡", TFT_WIDTH / 2 + slideX, kOptTop + 3 * kOptStep + 25,
+                   cursor == 3 ? kColTextMain : kColTextSoft);
 
   canvas_.fillRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCard);
   canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
   drawUtf8Centered("拧选 · 按住+拧调值", TFT_WIDTH / 2, 302, kColTextSoft);
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
+}
+
+void PlayerUI::renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDeviceView* devices,
+                                uint8_t count, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  drawUtf8("蓝牙设备管理", 16 + slideX, 27, kColTextMain);
+
+  // Row 0 is always the Bluetooth Power Switch; rows 1..showDevs are trusted/connected devices
+  const uint8_t showDevs = (count > 4U) ? 4U : count;
+  const uint8_t totalRows = static_cast<uint8_t>(1U + showDevs);
+
+  constexpr int16_t kListTop = 44;
+  constexpr int16_t kRowH = 46;
+  constexpr int16_t kCardH = 40;
+
+  effectsCursorSpring_.setTarget(static_cast<float>(kListTop + (cursor % totalRows) * kRowH));
+  effectsCursorSpring_.step(dt);
+
+  for (uint8_t i = 0; i < totalRows; ++i) {
+    if (i == cursor) continue;
+    const int16_t y = kListTop + i * kRowH;
+    canvas_.fillRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCard);
+    canvas_.drawRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCardBorder);
+  }
+
+  drawJellyPill(12 + slideX,
+                static_cast<int16_t>(lroundf(effectsCursorSpring_.value)),
+                TFT_WIDTH - 24, kCardH, 12, kColSky, effectsCursorSpring_.velocity);
+
+  // Row 0: Bluetooth radio switch
+  {
+    const bool sel = (cursor == 0);
+    const int16_t y = kListTop;
+    canvas_.fillCircle(26 + slideX, y + kCardH / 2, 5, bleEnabled ? kColMint : kColTextDim);
+    drawUtf8(bleEnabled ? "蓝牙开关: 已开启" : "蓝牙开关: 已关闭 (省电)",
+             38 + slideX, y + 26, sel ? kColTextMain : kColTextSoft);
+  }
+
+  // Rows 1..showDevs: Trusted / connected devices
+  for (uint8_t d = 0; d < showDevs; ++d) {
+    const uint8_t rowIdx = static_cast<uint8_t>(d + 1U);
+    const int16_t y = kListTop + rowIdx * kRowH;
+    const bool sel = (cursor == rowIdx);
+    const bool online = devices[d].connected;
+
+    canvas_.fillCircle(26 + slideX, y + kCardH / 2, 4, online ? kColMint : kColTextDim);
+
+    canvas_.setTextSize(1);
+    canvas_.setTextColor(sel ? kColTextMain : kColTextSoft);
+    canvas_.setCursor(38 + slideX, y + 10);
+    canvas_.print(devices[d].addr);
+
+    drawUtf8(online ? "在线 · 短按删除" : "已记住 · 短按删除",
+             38 + slideX, y + 34, sel ? kColSunny : kColTextMuted);
+  }
+
+  if (showDevs == 0) {
+    drawUtf8Centered(bleEnabled ? "暂无已授权设备 · 广播中" : "关闭蓝牙可显著降低功耗",
+                     TFT_WIDTH / 2 + slideX, 148, kColTextMuted);
+  }
+
+  canvas_.fillRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCard);
+  canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
+  drawUtf8Centered("短按切换/删除 · 长按返回", TFT_WIDTH / 2, 302, kColTextSoft);
 
   drawFloatingHud(dt);
   finishFrame(t0);

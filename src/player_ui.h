@@ -4,6 +4,7 @@
 #include <U8g2_for_Adafruit_GFX.h>
 #include <stdint.h>
 
+#include "ble_remote.h"
 #include "config.h"
 #include "cover_art.h"
 #include "lrc_parser.h"
@@ -19,6 +20,7 @@ enum class UiScreen : uint8_t {
   Player,
   Effects,
   SystemInfo,
+  BleDevices,
 };
 
 enum class HudKind : uint8_t {
@@ -39,6 +41,9 @@ struct SystemInfoView {
   const char* codecTag;
   uint32_t sampleRate;
   uint32_t bitrate;
+  uint8_t bleTrustedCount;
+  uint8_t bleConnectedCount;
+  bool bleEnabled;
 };
 
 class PlayerUI {
@@ -64,6 +69,7 @@ class PlayerUI {
   void setUserBrightnessPct(uint8_t pct);
   uint8_t userBrightnessPct() const { return userBrightnessPct_; }
   void setBleUiState(bool connected, bool pendingApproval, bool allowSelected);
+  void setBleForgetModal(bool active, bool confirmYes, const char* targetAddr);
 
   void showMessage(const char* headline, const char* line1, const char* line2);
 
@@ -75,6 +81,8 @@ class PlayerUI {
                     const LrcLyrics* lyrics, const CoverArt* cover);
   void renderEffects(uint8_t cursor, AudioEffect activeEffect, const CoverArt* cover);
   void renderSystemInfo(uint8_t cursor, const SystemInfoView& info, const CoverArt* cover);
+  void renderBleDevices(uint8_t cursor, bool bleEnabled, const BleDeviceView* devices,
+                        uint8_t count, const CoverArt* cover);
 
  private:
   float stepTime();
@@ -87,6 +95,7 @@ class PlayerUI {
   void drawBleIcon(int16_t cx, int16_t cy, uint16_t color);
   void drawBleStatusBadge();
   void drawBleApprovalModal();
+  void drawBleForgetModal();
   void finishFrame(uint32_t frameStartUs);
   void drawCodecBadge(int16_t x, int16_t y, AudioCodecType codec);
   void drawMiniEq(int16_t x, int16_t y, bool playing, uint16_t color);
@@ -124,6 +133,9 @@ class PlayerUI {
   bool bleConnected_ = false;
   bool blePendingApproval_ = false;
   bool bleAllowSelected_ = true;
+  bool bleForgetActive_ = false;
+  bool bleForgetYes_ = false;
+  char bleForgetAddr_[24]{};
 
   uint32_t lastFrameMs_ = 0;
   UiScreen activeScreen_ = UiScreen::Home;

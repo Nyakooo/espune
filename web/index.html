@@ -3,181 +3,299 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1626" />
+  <meta name="theme-color" content="#071220" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Espune 蓝牙遥控</title>
+  <title>Espune 蓝牙控制台</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Bar -->
-    <header class="topbar">
+    <!-- PC Desktop Left Sidebar -->
+    <aside class="desktop-sidebar" aria-label="桌面导航">
       <div class="brand">
         <div class="brand-mark">E</div>
         <div>
           <div class="brand-title">Espune</div>
-          <div class="brand-sub" id="subStatus">HiFi 蓝牙遥控器</div>
+          <div class="brand-sub" id="deskSubStatus">HiFi 蓝牙控制台</div>
         </div>
       </div>
-      <button id="connectBtn" class="connect-btn" type="button">
+
+      <button id="deskConnectBtn" class="connect-btn" type="button" style="width: 100%;">
         <span class="status-dot"></span>
-        <span id="connectLabel">连接蓝牙</span>
+        <span id="deskConnectLabel">连接蓝牙</span>
       </button>
-    </header>
 
-    <!-- Compatibility / Auth Banner -->
-    <div id="infoBanner" class="banner"></div>
+      <div class="side-divider"></div>
 
-    <!-- Panel 1: Now Playing -->
-    <section id="panel-player" class="panel active">
-      <div class="card hero-card">
-        <div class="hero-meta">
-          <span id="codecPill" class="pill">READY</span>
-          <span id="fxPill" class="pill sunny">空间 3D</span>
-          <span id="idxPill" class="pill">0 / 0</span>
-        </div>
+      <nav class="side-nav">
+        <button class="side-nav-btn active" data-work="search" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span>全局搜索</span>
+        </button>
+        <button class="side-nav-btn" data-work="library" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>文件夹曲库</span>
+        </button>
+        <button class="side-nav-btn" data-work="dsp" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"></line>
+            <line x1="4" y1="10" x2="4" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12" y2="3"></line>
+            <line x1="20" y1="21" x2="20" y2="16"></line>
+            <line x1="20" y1="12" x2="20" y2="3"></line>
+            <line x1="1" y1="14" x2="7" y2="14"></line>
+            <line x1="9" y1="8" x2="15" y2="8"></line>
+            <line x1="17" y1="16" x2="23" y2="16"></line>
+          </svg>
+          <span>音效与设备</span>
+        </button>
+      </nav>
 
-        <div class="hero-stage">
-          <div id="orbBadge" class="orb-badge" aria-hidden="true">
-            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 18V5l12-2v13"></path>
-              <circle cx="6" cy="18" r="3"></circle>
-              <circle cx="18" cy="16" r="3"></circle>
-            </svg>
+      <div class="side-divider"></div>
+
+      <div class="side-stat-box">
+        <div class="side-stat-row"><span>已索引曲目</span><strong id="sideTrackCount">0 首</strong></div>
+        <div class="side-stat-row"><span>当前音效</span><strong id="sideFxName">空间 3D</strong></div>
+        <div class="side-stat-row"><span>循环模式</span><strong id="sideModeName">列表循环</strong></div>
+      </div>
+
+      <div class="kbd-hint">
+        快捷键：<kbd>Space</kbd> 播/停 · <kbd>←</kbd><kbd>→</kbd> 切歌<br />
+        <kbd>/</kbd> 快速搜索 · 支持拼音简写
+      </div>
+    </aside>
+
+    <!-- Main Right Area (Mobile/Tablet Full Width, PC Right Column) -->
+    <div class="content-right">
+      <!-- Mobile & Tablet Topbar -->
+      <header class="mobile-topbar">
+        <div class="brand">
+          <div class="brand-mark">E</div>
+          <div>
+            <div class="brand-title">Espune</div>
+            <div class="brand-sub" id="subStatus">HiFi 蓝牙控制台</div>
           </div>
-          <div class="track-info">
-            <div id="trackTitle" class="track-title">等待连接 Espune</div>
-            <div id="trackFolder" class="track-folder">点击右上角连接设备</div>
+        </div>
+        <button id="connectBtn" class="connect-btn" type="button">
+          <span class="status-dot"></span>
+          <span id="connectLabel">连接蓝牙</span>
+        </button>
+      </header>
+
+      <!-- Compatibility / Auth Banner -->
+      <div id="infoBanner" class="banner"></div>
+
+      <div class="main-grid">
+        <!-- Now Playing Deck (Mobile Tab 1 / Tablet Left Sticky / PC Right Sticky) -->
+        <div class="deck-col">
+          <section id="panel-player" class="panel active">
+            <div class="card hero-card">
+              <div class="hero-meta">
+                <div class="meta-left">
+                  <span id="codecPill" class="pill">READY</span>
+                  <span id="fxPill" class="pill sunny">空间 3D</span>
+                </div>
+                <span id="idxPill" class="pill">0 / 0</span>
+              </div>
+
+              <div class="hero-stage">
+                <div id="orbBadge" class="disc-stage" aria-hidden="true">
+                  <div class="disc-ring"></div>
+                  <div class="disc-bars">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+                <div class="track-info">
+                  <div id="trackTitle" class="track-title">等待连接 Espune</div>
+                  <div id="trackFolder" class="track-folder">点击「连接蓝牙」开始遥控</div>
+                </div>
+              </div>
+
+              <div class="progress-wrap">
+                <input id="seekSlider" type="range" min="0" max="100" value="0" />
+                <div class="time-row">
+                  <span id="curTime">00:00</span>
+                  <span id="totTime">00:00</span>
+                </div>
+              </div>
+
+              <div class="transport">
+                <button id="modeBtn" class="icon-btn" type="button" title="循环模式">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="17 1 21 5 17 9"></polyline>
+                    <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                    <polyline points="7 23 3 19 7 15"></polyline>
+                    <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+                  </svg>
+                </button>
+
+                <button id="prevBtn" class="icon-btn" type="button" title="上一首">
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"></path>
+                  </svg>
+                </button>
+
+                <button id="playBtn" class="play-btn" type="button" title="播放/暂停">
+                  <svg id="playIcon" width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 5v14l11-7z"></path>
+                  </svg>
+                </button>
+
+                <button id="nextBtn" class="icon-btn" type="button" title="下一首">
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"></path>
+                  </svg>
+                </button>
+
+                <button id="quickSearchBtn" class="icon-btn" type="button" title="全局搜索">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="7"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="card slider-card">
+              <div class="slider-header">
+                <span class="slider-title-left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                  </svg>
+                  输出音量
+                </span>
+                <span id="volVal" class="slider-val">65%</span>
+              </div>
+              <input id="volSlider" type="range" min="0" max="100" value="65" />
+            </div>
+          </section>
+        </div>
+
+        <!-- Workspace Column (Search / Library / DSP) -->
+        <div class="workspace-col">
+          <!-- Tablet Segmented Switcher -->
+          <div class="tablet-tabs" role="tablist">
+            <button class="tablet-tab active" data-work="search" type="button">全局搜索</button>
+            <button class="tablet-tab" data-work="library" type="button">文件夹曲库</button>
+            <button class="tablet-tab" data-work="dsp" type="button">音效与设备</button>
           </div>
+
+          <!-- Panel: Global Search -->
+          <section id="panel-search" class="panel">
+            <div class="search-box">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6f94b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="searchInput" type="search" placeholder="歌名 / 拼音简写（如 gbqq = 告白气球）" autocomplete="off" />
+              <button id="searchClear" class="search-clear" type="button">×</button>
+            </div>
+
+            <div class="chip-row" id="codecChips">
+              <button class="chip active" data-codec="ALL" type="button">全部格式</button>
+              <button class="chip" data-codec="FLAC" type="button">FLAC 无损</button>
+              <button class="chip" data-codec="MP3" type="button">MP3</button>
+              <button class="chip" data-codec="WAV" type="button">WAV</button>
+              <button class="chip" data-codec="M4A" type="button">M4A / AAC</button>
+              <button class="chip" data-codec="OGG" type="button">OGG</button>
+            </div>
+
+            <div class="toolbar-row">
+              <span id="indexStats">尚未同步曲库索引</span>
+              <button id="syncIndexBtn" class="mini-btn" type="button">同步全卡曲库</button>
+            </div>
+
+            <div id="searchResults" class="list-wrap">
+              <div class="empty-state">连接 Espune 后将自动建立全卡歌曲索引<br />支持拼音首字母（如 gbqq）与模糊检索</div>
+            </div>
+          </section>
+
+          <!-- Panel: Folder Browser -->
+          <section id="panel-library" class="panel">
+            <div class="toolbar-row">
+              <div id="breadcrumb" class="breadcrumb">
+                <button class="crumb-btn current" type="button">根目录</button>
+              </div>
+              <button id="refreshDirBtn" class="mini-btn" type="button">刷新</button>
+            </div>
+            <div id="dirList" class="list-wrap">
+              <div class="empty-state">连接 Espune 后即可浏览 TF 卡文件夹</div>
+            </div>
+          </section>
+
+          <!-- Panel: DSP & Device Settings -->
+          <section id="panel-dsp" class="panel">
+            <div class="card eq-preview-card">
+              <div class="eq-preview-head">
+                <span class="section-title" style="font-size: 14.5px;">实时声学曲线</span>
+                <span id="eqCurveLabel" class="pill sunny">空间 3D · 声场拓宽</span>
+              </div>
+              <svg class="eq-curve-svg" viewBox="0 0 400 84" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="eqFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0" />
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="44" x2="400" y2="44" stroke="rgba(111,148,184,0.22)" stroke-dasharray="4 4" />
+                <path id="eqArea" d="M0,44 L400,44 L400,84 L0,84 Z" fill="url(#eqFill)" />
+                <path id="eqLine" d="M0,44 L400,44" fill="none" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" />
+              </svg>
+            </div>
+
+            <div class="fx-grid" id="fxGrid">
+              <button class="fx-card" data-fx="0" type="button">
+                <div class="fx-name"><span>原声</span><span class="fx-dot"></span></div>
+                <div class="fx-desc">无染色直出，还原母带细节</div>
+              </button>
+              <button class="fx-card" data-fx="1" type="button">
+                <div class="fx-name"><span>醇厚低音</span><span class="fx-dot"></span></div>
+                <div class="fx-desc">分频深潜超低音，中高音通透</div>
+              </button>
+              <button class="fx-card" data-fx="2" type="button">
+                <div class="fx-name"><span>Livehouse</span><span class="fx-dot"></span></div>
+                <div class="fx-desc">近场舞台混响，人声清亮立体</div>
+              </button>
+              <button class="fx-card" data-fx="3" type="button">
+                <div class="fx-name"><span>空间 3D</span><span class="fx-dot"></span></div>
+                <div class="fx-desc">立体声场拓宽，环绕沉浸感</div>
+              </button>
+            </div>
+
+            <div class="settings-grid">
+              <div class="card slider-card">
+                <div class="slider-header">
+                  <span>屏幕亮度</span>
+                  <span id="briVal" class="slider-val">100%</span>
+                </div>
+                <input id="briSlider" type="range" min="10" max="100" step="5" value="100" />
+              </div>
+
+              <div class="card slider-card">
+                <div class="slider-header">
+                  <span>海报遮罩浓度</span>
+                  <span id="maskVal" class="slider-val">63%</span>
+                </div>
+                <input id="maskSlider" type="range" min="20" max="90" step="5" value="63" />
+              </div>
+            </div>
+          </section>
         </div>
-
-        <div class="progress-wrap">
-          <input id="seekSlider" type="range" min="0" max="100" value="0" />
-          <div class="time-row">
-            <span id="curTime">00:00</span>
-            <span id="totTime">00:00</span>
-          </div>
-        </div>
-
-        <div class="transport">
-          <button id="modeBtn" class="icon-btn" type="button" title="循环模式">
-            <svg id="modeIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="17 1 21 5 17 9"></polyline>
-              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
-              <polyline points="7 23 3 19 7 15"></polyline>
-              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
-            </svg>
-          </button>
-
-          <button id="prevBtn" class="icon-btn" type="button" title="上一首">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"></path>
-            </svg>
-          </button>
-
-          <button id="playBtn" class="play-btn" type="button" title="播放/暂停">
-            <svg id="playIcon" width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M8 5v14l11-7z"></path>
-            </svg>
-          </button>
-
-          <button id="nextBtn" class="icon-btn" type="button" title="下一首">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"></path>
-            </svg>
-          </button>
-
-          <button id="quickSearchBtn" class="icon-btn" type="button" title="全局搜索">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="7"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-          </button>
-        </div>
       </div>
-
-      <div class="card slider-card">
-        <div class="slider-header">
-          <span>输出音量</span>
-          <span id="volVal" class="slider-val">65%</span>
-        </div>
-        <input id="volSlider" type="range" min="0" max="100" value="65" />
-      </div>
-    </section>
-
-    <!-- Panel 2: Global Search (Pinyin Initials + Fuzzy) -->
-    <section id="panel-search" class="panel">
-      <div class="search-box">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6c91b5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="7"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        <input id="searchInput" type="search" placeholder="歌名 / 拼音简写 (如 gbqq = 告白气球)" autocomplete="off" />
-        <button id="searchClear" class="search-clear" type="button">×</button>
-      </div>
-
-      <div class="toolbar-row">
-        <span id="indexStats">尚未同步曲库索引</span>
-        <button id="syncIndexBtn" class="mini-btn" type="button">同步全卡曲库</button>
-      </div>
-
-      <div id="searchResults" class="list-wrap">
-        <div class="empty-state">连接 Espune 后将自动建立全卡歌曲索引<br/>支持拼音首字母（如 gbqq）与模糊检索</div>
-      </div>
-    </section>
-
-    <!-- Panel 3: Folder Browser -->
-    <section id="panel-library" class="panel">
-      <div id="breadcrumb" class="breadcrumb">
-        <button class="crumb-btn current" type="button">根目录 /</button>
-      </div>
-      <div id="dirList" class="list-wrap">
-        <div class="empty-state">连接 Espune 后即可浏览 TF 卡文件夹</div>
-      </div>
-    </section>
-
-    <!-- Panel 4: DSP & Settings -->
-    <section id="panel-dsp" class="panel">
-      <div class="fx-grid" id="fxGrid">
-        <button class="fx-card" data-fx="0" type="button">
-          <div class="fx-name"><span>原声</span><span class="fx-dot"></span></div>
-          <div class="fx-desc">无染色直出，还原母带细节</div>
-        </button>
-        <button class="fx-card" data-fx="1" type="button">
-          <div class="fx-name"><span>醇厚低音</span><span class="fx-dot"></span></div>
-          <div class="fx-desc">分频深潜超低音，中高音通透</div>
-        </button>
-        <button class="fx-card" data-fx="2" type="button">
-          <div class="fx-name"><span>Livehouse</span><span class="fx-dot"></span></div>
-          <div class="fx-desc">近场舞台混响，人声清亮立体</div>
-        </button>
-        <button class="fx-card" data-fx="3" type="button">
-          <div class="fx-name"><span>空间 3D</span><span class="fx-dot"></span></div>
-          <div class="fx-desc">立体声场拓宽，环绕沉浸感</div>
-        </button>
-      </div>
-
-      <div class="card slider-card">
-        <div class="slider-header">
-          <span>屏幕亮度</span>
-          <span id="briVal" class="slider-val">100%</span>
-        </div>
-        <input id="briSlider" type="range" min="10" max="100" step="5" value="100" />
-      </div>
-
-      <div class="card slider-card">
-        <div class="slider-header">
-          <span>海报遮罩浓度</span>
-          <span id="maskVal" class="slider-val">63%</span>
-        </div>
-        <input id="maskSlider" type="range" min="20" max="90" step="5" value="63" />
-      </div>
-    </section>
+    </div>
   </div>
 
-  <!-- Bottom Tab Bar -->
+  <!-- Mobile Bottom Tab Bar -->
   <nav class="bottom-nav" aria-label="主导航">
     <button class="nav-item active" data-tab="player" type="button">
       <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

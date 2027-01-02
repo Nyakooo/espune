@@ -24,6 +24,7 @@ enum class AppMode : uint8_t {
   Player,
   Effects,
   SystemInfo,
+  BleDevices,
 };
 
 SdMusicLibrary sdLibrary;
@@ -40,6 +41,9 @@ Ec11Encoder ec11Encoder(EC11_S1_PIN, EC11_S2_PIN, EC11_KEY_PIN,
 QueueHandle_t ec11Queue = nullptr;
 BleRemoteService bleRemote;
 bool bleAllowSelected = true;
+bool bleForgetConfirmActive = false;
+bool bleForgetConfirmYes = false;
+String bleForgetTargetAddr;
 BleConnState prevBleState = BleConnState::Disconnected;
 uint32_t lastBleStatusPushMs = 0;
 
@@ -60,6 +64,7 @@ uint8_t homeCursor = 1;  // Default highlight on "音乐库" at boot
 uint16_t browserCursor = 0;
 uint8_t effectsCursor = 0;
 uint8_t sysCursor = 0;
+uint8_t bleDevCursor = 0;
 PlayMode desiredPlayMode = PlayMode::ListLoop;
 AudioEffect desiredEffect = AudioEffect::Original;
 uint8_t desiredVolumePct = AUDIO_DEFAULT_VOLUME;
@@ -284,6 +289,7 @@ void switchScreen(AppMode nextMode, int16_t slideDir) {
     case AppMode::Player:     playerUI.onScreenEnter(UiScreen::Player, slideDir); break;
     case AppMode::Effects:    playerUI.onScreenEnter(UiScreen::Effects, slideDir); break;
     case AppMode::SystemInfo: playerUI.onScreenEnter(UiScreen::SystemInfo, slideDir); break;
+    case AppMode::BleDevices: playerUI.onScreenEnter(UiScreen::BleDevices, slideDir); break;
     default: break;
   }
 }
@@ -651,7 +657,8 @@ void handleEc11Event(const Ec11PollResult& ev) {
   // Intercept input when Bluetooth connection approval modal is active
   if (bleRemote.isPendingApproval()) {
     if (ev.detentDelta != 0) {
-      bleAllowSelected = !bleAllowSelected;
+      // Directional: CW -> right ("允许"), CCW -> left ("拒绝")
+      bleAllowSelected = (ev.detentDelta > 0);
       uiForceRedraw = true;
     }
     if (ev.button == Ec11ButtonEvent::ShortPress) {
@@ -769,7 +776,7 @@ void handleEc11Event(const Ec11PollResult& ev) {
     }
 
     if (ev.detentDelta != 0) {
-      constexpr int32_t kSysCount = 3;
+      constexpr int32_t kSysCount = 4;
       int32_t next = static_cast<int32_t>(sysCursor) + ev.detentDelta;
       while (next < 0) next += kSysCount;
       sysCursor = static_cast<uint8_t>(next % kSysCount);
@@ -789,11 +796,73 @@ void handleEc11Event(const Ec11PollResult& ev) {
         snprintf(msg, sizeof(msg), "遮罩浓度: %u%%",
                  static_cast<unsigned>(playerUI.maskOpacityPct()));
         playerUI.triggerToast(msg);
+      } else if (sysCursor == 2) {
+        bleDevCursor = 0;
+        switchScreen(AppMode::BleDevices, 1);
       } else {
         mountAndOpenHome();
       }
     } else if (isBackHold) {
       switchScreen(AppMode::Home, -1);
+      lastBackActionMs = millis();
+    }
+    return;
+  }
+
+  if (appMode == AppMode::BleDevices) {
+    // Handle secondary confirmation modal for forgetting a Bluetooth device
+    if (bleForgetConfirmActive) {
+      if (ev.detentDelta != 0) {
+        // Directional: CW -> right ("删除"), CCW -> left ("取消")
+        bleForgetConfirmYes = (ev.detentDelta > 0);
+        uiForceRedraw = true;
+      }
+      if (ev.button == Ec11ButtonEvent::ShortPress) {
+        if (bleForgetConfirmYes) {
+          if (bleRemote.forgetDeviceByAddr(bleForgetTargetAddr.c_str())) {
+            playerUI.triggerToast("已删除蓝牙授权");
+          }
+        }
+        bleForgetConfirmActive = false;
+        bleForgetConfirmYes = false;
+        bleForgetTargetAddr = "";
+        uiForceRedraw = true;
+      } else if (ev.button == Ec11ButtonEvent::LongPress) {
+        bleForgetConfirmActive = false;
+        bleForgetConfirmYes = false;
+        bleForgetTargetAddr = "";
+        uiForceRedraw = true;
+      }
+      return;
+    }
+
+    static uint32_t lastBleStepMs = 0;
+    BleDeviceView list[BleRemoteService::kMaxTrustedDevices + 2]{};
+    const uint8_t devCnt = bleRemote.listManagedDevices(list, 4);
+    const uint8_t totalRows = static_cast<uint8_t>(1U + devCnt);
+    if (ev.detentDelta != 0 && totalRows > 1U && (now - lastBleStepMs) >= 80UL) {
+      lastBleStepMs = now;
+      const int32_t step = (ev.detentDelta > 0) ? 1 : -1;
+      int32_t next = static_cast<int32_t>(bleDevCursor) + step;
+      if (next < 0) next = static_cast<int32_t>(totalRows) - 1;
+      if (next >= static_cast<int32_t>(totalRows)) next = 0;
+      bleDevCursor = static_cast<uint8_t>(next);
+      uiForceRedraw = true;
+    }
+    if (ev.button == Ec11ButtonEvent::ShortPress) {
+      if (bleDevCursor == 0) {
+        const bool nextOn = !bleRemote.isEnabled();
+        bleRemote.setEnabled(nextOn);
+        playerUI.triggerToast(nextOn ? "蓝牙已开启" : "蓝牙已关闭 (省电)");
+        uiForceRedraw = true;
+      } else if (bleDevCursor - 1U < devCnt) {
+        bleForgetTargetAddr = list[bleDevCursor - 1U].addr;
+        bleForgetConfirmYes = false;  // Default focus on "取消" to prevent accidental deletion
+        bleForgetConfirmActive = true;
+        uiForceRedraw = true;
+      }
+    } else if (isBackHold) {
+      switchScreen(AppMode::SystemInfo, -1);
       lastBackActionMs = millis();
     }
     return;
@@ -1054,6 +1123,8 @@ void setupBleRemote() {
 
 void renderActiveUi() {
   playerUI.setBleUiState(bleRemote.isAuthorized(), bleRemote.isPendingApproval(), bleAllowSelected);
+  playerUI.setBleForgetModal(bleForgetConfirmActive, bleForgetConfirmYes,
+                             bleForgetTargetAddr.c_str());
   PlayerSnapshot snap{};
   if (audioEngine.isInitialized()) {
     snap = audioEngine.snapshot();
@@ -1108,7 +1179,18 @@ void renderActiveUi() {
       info.codecTag = audioCodecTag(activeTrackCodec(snap));
       info.sampleRate = snap.sampleRate;
       info.bitrate = snap.bitrate;
+      info.bleTrustedCount = bleRemote.trustedCount();
+      info.bleConnectedCount = bleRemote.connectedPeerCount();
+      info.bleEnabled = bleRemote.isEnabled();
       playerUI.renderSystemInfo(sysCursor, info, &activeCover);
+      break;
+    }
+    case AppMode::BleDevices: {
+      BleDeviceView list[BleRemoteService::kMaxTrustedDevices + 2]{};
+      const uint8_t cnt = bleRemote.listManagedDevices(list, 4);
+      const uint8_t totalRows = static_cast<uint8_t>(1U + cnt);
+      if (bleDevCursor >= totalRows) bleDevCursor = totalRows - 1U;
+      playerUI.renderBleDevices(bleDevCursor, bleRemote.isEnabled(), list, cnt, &activeCover);
       break;
     }
     case AppMode::Error:
