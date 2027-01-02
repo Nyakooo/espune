@@ -1,298 +1,1406 @@
 #include "player_ui.h"
 
-#include <SPI.h>
+#include <Arduino.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "font_zcool_kuaile_16.h"
 
 namespace {
 
-// Dark high-contrast RGB565 palette
-constexpr uint16_t kColorBg = 0x0842;          // #080C14 deep slate
-constexpr uint16_t kColorHeaderBg = 0x10A4;    // #101522 header surface
-constexpr uint16_t kColorDivider = 0x2968;     // #2A2E42 hairline divider
-constexpr uint16_t kColorTextPrimary = 0xFFFF; // white
-constexpr uint16_t kColorTextMuted = 0x9CF3;   // #9C9E9C light slate
-constexpr uint16_t kColorPlaying = 0x2F4C;     // #2EE864 emerald green
-constexpr uint16_t kColorPaused = 0xFDA0;      // #FFB400 warm amber
-constexpr uint16_t kColorCyan = 0x26BF;        // #20D4FF cyan accent
-constexpr uint16_t kColorBarLow = 0x1D9F;      // #18B2FF bright blue-cyan
-constexpr uint16_t kColorBarMid = 0x2EEB;      // #28DC58 vibrant green
-constexpr uint16_t kColorBarHigh = 0xFB44;     // #F86820 warm coral
-constexpr uint16_t kColorProgBg = 0x18E5;      // #181C2A empty progress track
+// 清爽淡蓝正太卡通配色 (Fresh Sky-Blue Cartoon Palette)
+constexpr uint16_t kColBgDeep     = 0x08C5;  // #0A182A Deep Sky Navy
+constexpr uint16_t kColCard       = 0x1188;  // #133044 Crisp Cartoon Slate-Blue Card
+constexpr uint16_t kColCardBorder = 0x22AC;  // #225466 Soft Cartoon Card Outline
+constexpr uint16_t kColPillFill   = 0x1A6C;  // #1C4C66 Active Sky-Blue Jelly Pill
+constexpr uint16_t kColSky        = 0x5E5F;  // #5CC8FF Primary Fresh Sky Blue
+constexpr uint16_t kColIce        = 0xAF3F;  // #A8E6FF Glossy Ice Blue Highlight
+constexpr uint16_t kColSunny      = 0xFEA9;  // #FFD44A Sunny Cartoon Yellow
+constexpr uint16_t kColMint       = 0x4F36;  // #4CE6B2 Fresh Mint
+constexpr uint16_t kColAzure      = 0x3C9F;  // #3892FF Vivid Azure
+constexpr uint16_t kColTextMain   = 0xFFFF;  // #FFFFFF Crisp White
+constexpr uint16_t kColTextSoft   = 0xDF7F;  // #DCEDFF Soft Sky White
+constexpr uint16_t kColTextMuted  = 0x8594;  // #84B2A4 Muted Sky Gray
+constexpr uint16_t kColTextDim    = 0x4B50;  // #4A6A82 Dim Slate
 
-// Layout geometry (240x320)
-constexpr int16_t kHeaderH = 42;
-constexpr int16_t kVisTop = 136;
-constexpr int16_t kVisBottom = 246;
-constexpr uint16_t kVisHeight = kVisBottom - kVisTop;  // 110 px
-constexpr int16_t kBarWidth = 18;
-constexpr int16_t kBarGap = 8;
-constexpr int16_t kBarPitch = kBarWidth + kBarGap;
-constexpr int16_t kVisTotalW = VISUALIZER_BARS * kBarWidth + (VISUALIZER_BARS - 1) * kBarGap;
-constexpr int16_t kVisLeft = (TFT_WIDTH - kVisTotalW) / 2;
+uint32_t nextUtf8Codepoint(const char*& p) {
+  const uint8_t c0 = static_cast<uint8_t>(*p);
+  if (c0 == 0) return 0;
+  if (c0 < 0x80U) {
+    ++p;
+    return c0;
+  }
+  if ((c0 & 0xE0U) == 0xC0U && p[1] != '\0') {
+    const uint32_t cp = ((c0 & 0x1FU) << 6) | (static_cast<uint8_t>(p[1]) & 0x3FU);
+    p += 2;
+    return cp;
+  }
+  if ((c0 & 0xF0U) == 0xE0U && p[1] != '\0' && p[2] != '\0') {
+    const uint32_t cp = ((c0 & 0x0FU) << 12) |
+                        ((static_cast<uint8_t>(p[1]) & 0x3FU) << 6) |
+                        (static_cast<uint8_t>(p[2]) & 0x3FU);
+    p += 3;
+    return cp;
+  }
+  if ((c0 & 0xF8U) == 0xF0U && p[1] != '\0' && p[2] != '\0' && p[3] != '\0') {
+    const uint32_t cp = ((c0 & 0x07U) << 18) |
+                        ((static_cast<uint8_t>(p[1]) & 0x3FU) << 12) |
+                        ((static_cast<uint8_t>(p[2]) & 0x3FU) << 6) |
+                        (static_cast<uint8_t>(p[3]) & 0x3FU);
+    p += 4;
+    return cp;
+  }
+  ++p;
+  return '?';
+}
 
-constexpr uint16_t kBarMidThresh = (kVisHeight * 55U) / 100U;
-constexpr uint16_t kBarHighThresh = (kVisHeight * 82U) / 100U;
+const AaGlyph* findAaGlyph(uint32_t cp) {
+  if (cp > 0xFFFFU) return nullptr;
+  const uint16_t target = static_cast<uint16_t>(cp);
+  int32_t lo = 0;
+  int32_t hi = static_cast<int32_t>(kZcoolKuaileGlyphCount) - 1;
+  while (lo <= hi) {
+    const int32_t mid = lo + ((hi - lo) >> 1);
+    const uint16_t mcp = kZcoolKuaileGlyphs[mid].cp;
+    if (mcp == target) return &kZcoolKuaileGlyphs[mid];
+    if (mcp < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return nullptr;
+}
 
-constexpr int16_t kProgX = 16;
-constexpr int16_t kProgY = 264;
-constexpr int16_t kProgW = TFT_WIDTH - 32;  // 208 px
-constexpr int16_t kProgH = 16;
-constexpr int16_t kProgInnerX = kProgX + 2;
-constexpr int16_t kProgInnerY = kProgY + 2;
-constexpr uint16_t kProgInnerW = kProgW - 4;  // 204 px
-constexpr int16_t kProgInnerH = kProgH - 4;   // 12 px
+int16_t drawAaGlyphToCanvas(PsramCanvas16& canvas, const AaGlyph& g,
+                            int16_t penX, int16_t baselineY, uint16_t fg,
+                            int16_t clipLeft, int16_t clipRight) {
+  uint16_t* fb = canvas.buffer();
+  if (fb == nullptr || g.w == 0 || g.h == 0) {
+    return g.xAdv;
+  }
+  const int16_t x0 = penX + g.xOff;
+  const int16_t y0 = baselineY + g.yOff;
+  const uint8_t* data = kZcoolKuaileBitmap + g.offset;
+  uint32_t pixIdx = 0;
 
-constexpr int16_t kTimeY = 288;
+  for (int16_t row = 0; row < g.h; ++row) {
+    const int16_t py = y0 + row;
+    if (py < 0 || py >= TFT_HEIGHT) {
+      pixIdx += g.w;
+      continue;
+    }
+    uint16_t* dstRow = fb + static_cast<size_t>(py) * TFT_WIDTH;
+    for (int16_t col = 0; col < g.w; ++col) {
+      const uint8_t byteVal = data[pixIdx >> 1];
+      const uint8_t a4 = (pixIdx & 1U) ? (byteVal & 0x0FU) : (byteVal >> 4);
+      ++pixIdx;
+      if (a4 == 0) continue;
+      const int16_t px = x0 + col;
+      if (px < clipLeft || px >= clipRight || px < 0 || px >= TFT_WIDTH) continue;
+      if (a4 >= 15) {
+        dstRow[px] = fg;
+      } else {
+        dstRow[px] = PsramCanvas16::blend565(dstRow[px], fg, static_cast<uint8_t>(a4 * 17U));
+      }
+    }
+  }
+  return g.xAdv;
+}
+
+const char* effectDescription(AudioEffect fx) {
+  switch (fx) {
+    case AudioEffect::Original:  return "无染色直出 · 还原母带细节";
+    case AudioEffect::Bass:      return "饱满低频下潜 · 动感弹跳";
+    case AudioEffect::Livehouse: return "近场舞台混响 · 人声通透";
+    case AudioEffect::Space3D:   return "立体声场拓宽 · 环绕沉浸";
+    default:                     return "";
+  }
+}
+
+const char* effectShortTag(AudioEffect fx) {
+  switch (fx) {
+    case AudioEffect::Original:  return "PURE";
+    case AudioEffect::Bass:      return "BASS";
+    case AudioEffect::Livehouse: return "LIVE";
+    case AudioEffect::Space3D:   return "3D";
+    default:                     return "DSP";
+  }
+}
 
 }  // namespace
 
-PlayerUI::PlayerUI() : tft_(&SPI, TFT_CS, TFT_DC, TFT_RST) {}
+PlayerUI::PlayerUI()
+    : canvas_(TFT_WIDTH, TFT_HEIGHT) {
+  // Crisp single-bounce springs (damping ratio ~0.74: one subtle overshoot, zero wobble!)
+  pageSlideSpring_.stiffness = 400.0f;
+  pageSlideSpring_.damping = 32.0f;
+
+  homeCursorSpring_.stiffness = 440.0f;
+  homeCursorSpring_.damping = 31.0f;
+
+  browserCursorSpring_.stiffness = 460.0f;
+  browserCursorSpring_.damping = 32.0f;
+
+  browserScrollSpring_.stiffness = 340.0f;
+  browserScrollSpring_.damping = 32.0f;
+
+  effectsCursorSpring_.stiffness = 440.0f;
+  effectsCursorSpring_.damping = 31.0f;
+
+  sysCursorSpring_.stiffness = 440.0f;
+  sysCursorSpring_.damping = 31.0f;
+  sysCursorSpring_.snap(118.0f);
+
+  lyricScrollSpring_.stiffness = 300.0f;
+  lyricScrollSpring_.damping = 30.0f;
+
+  coverBounceSpring_.stiffness = 420.0f;
+  coverBounceSpring_.damping = 30.0f;
+
+  hudYSpring_.stiffness = 400.0f;
+  hudYSpring_.damping = 29.0f;
+  hudYSpring_.snap(-44.0f);
+
+  // Fresh Sky-Blue default accent (#5CC8FF)
+  accentRSpring_.stiffness = 120.0f;
+  accentRSpring_.damping = 20.0f;
+  accentRSpring_.snap(92.0f);
+
+  accentGSpring_.stiffness = 120.0f;
+  accentGSpring_.damping = 20.0f;
+  accentGSpring_.snap(200.0f);
+
+  accentBSpring_.stiffness = 120.0f;
+  accentBSpring_.damping = 20.0f;
+  accentBSpring_.snap(255.0f);
+}
+
+PlayerUI::~PlayerUI() {
+  if (posterBg_ != nullptr) {
+    free(posterBg_);
+    posterBg_ = nullptr;
+  }
+}
 
 void PlayerUI::begin() {
-  pinMode(TFT_BLK, OUTPUT);
-  digitalWrite(TFT_BLK, HIGH);
-  delay(50);
+  const bool dispOk = display_.begin();
+  const bool canvasOk = canvas_.begin();
+  const size_t bgBytes = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT * sizeof(uint16_t);
+  if (psramFound()) {
+    posterBg_ = static_cast<uint16_t*>(ps_malloc(bgBytes));
+  }
+  if (posterBg_ == nullptr) {
+    posterBg_ = static_cast<uint16_t*>(malloc(bgBytes));
+  }
 
-  // Must precede tft_.init() so ESP32-S3 does not assign GPIO 13 (TFT_DC) as MISO.
-  SPI.begin(TFT_SCLK, -1, TFT_MOSI, -1);
-  tft_.init(TFT_WIDTH, TFT_HEIGHT, TFT_SPI_MODE);
-  tft_.setSPISpeed(TFT_SPI_FREQ);
-  tft_.setRotation(TFT_ROTATION);
-  tft_.invertDisplay(TFT_INVERT);
-  tft_.setTextWrap(false);
+  u8g2_.begin(canvas_);
+  u8g2_.setFontDirection(0);
+  setTransparentFont(u8g2_font_wqy16_t_gb2312);
 
-  hasRendered_ = false;
-  lastVolumePct_ = 255;
-  lastTrackIndex_ = 255;
-  lastTrackCount_ = 0;
-  lastEffect_ = AudioEffect::Original;
-  lastTrackTitle_ = nullptr;
-  lastProgFillW_ = 0;
-  lastPosSec_ = UINT32_MAX;
-  lastDurSec_ = UINT32_MAX;
-  memset(lastBarHeights_, 0, sizeof(lastBarHeights_));
-
-  drawStaticChrome();
+  lastFrameMs_ = millis();
+  perfLastLogMs_ = lastFrameMs_;
+  Serial.printf("[UI] ST7789 Ping-Pong DMA=%s | PSRAM Canvas=%s (%ux%u, psram=%u, SPI=%luMHz)\n",
+                dispOk ? "OK" : "FAIL",
+                canvasOk ? "OK" : "FAIL",
+                static_cast<unsigned>(TFT_WIDTH),
+                static_cast<unsigned>(TFT_HEIGHT),
+                static_cast<unsigned>(canvas_.usingPsram() ? 1 : 0),
+                static_cast<unsigned long>(TFT_SPI_FREQ / 1000000UL));
 }
 
-void PlayerUI::drawStaticChrome() {
-  tft_.fillScreen(kColorBg);
-  tft_.fillRect(0, 0, TFT_WIDTH, kHeaderH, kColorHeaderBg);
-  tft_.drawFastHLine(0, kHeaderH, TFT_WIDTH, kColorDivider);
-  tft_.drawFastHLine(kVisLeft - 4, kVisBottom + 1, kVisTotalW + 8, kColorDivider);
-  tft_.drawRect(kProgX, kProgY, kProgW, kProgH, kColorDivider);
-  tft_.fillRect(kProgInnerX, kProgInnerY, kProgInnerW, kProgInnerH, kColorProgBg);
+float PlayerUI::stepTime() {
+  const uint32_t now = millis();
+  float dt = static_cast<float>(now - lastFrameMs_) * 0.001f;
+  lastFrameMs_ = now;
+  if (dt < 0.004f) dt = 0.004f;
+  if (dt > 0.05f) dt = 0.05f;
+  return dt;
 }
 
-void PlayerUI::drawStatus(PlaybackStatus status) {
-  tft_.fillRect(8, 8, 118, 26, kColorHeaderBg);
+void PlayerUI::finishFrame(uint32_t frameStartUs) {
+  const uint32_t pushStartUs = micros();
+  canvas_.pushToDisplay(display_);
+  const uint32_t endUs = micros();
 
-  if (status == PlaybackStatus::Playing) {
-    tft_.fillTriangle(12, 14, 12, 28, 24, 21, kColorPlaying);
-    tft_.setTextColor(kColorPlaying, kColorHeaderBg);
-    tft_.setTextSize(2);
-    tft_.setCursor(32, 14);
-    tft_.print("PLAYING");
-  } else {
-    tft_.fillRect(12, 14, 4, 14, kColorPaused);
-    tft_.fillRect(19, 14, 4, 14, kColorPaused);
-    tft_.setTextColor(kColorPaused, kColorHeaderBg);
-    tft_.setTextSize(2);
-    tft_.setCursor(32, 14);
-    tft_.print("PAUSED");
+  perfAccumDrawUs_ += (pushStartUs - frameStartUs);
+  perfAccumPushUs_ += (endUs - pushStartUs);
+  ++perfFrames_;
+
+  const uint32_t now = millis();
+  if (perfFrames_ > 0 && (now - perfLastLogMs_) >= 4000UL) {
+    const uint32_t avgDrawMs = (perfAccumDrawUs_ / perfFrames_) / 1000U;
+    const uint32_t avgPushMs = (perfAccumPushUs_ / perfFrames_) / 1000U;
+    const uint32_t avgTotalMs = ((perfAccumDrawUs_ + perfAccumPushUs_) / perfFrames_) / 1000U;
+    const uint32_t fps = (perfFrames_ * 1000U) / (now - perfLastLogMs_);
+    Serial.printf("[PERF] draw=%lums push=%lums total=%lums (%lu FPS)\n",
+                  static_cast<unsigned long>(avgDrawMs),
+                  static_cast<unsigned long>(avgPushMs),
+                  static_cast<unsigned long>(avgTotalMs),
+                  static_cast<unsigned long>(fps));
+    perfAccumDrawUs_ = 0;
+    perfAccumPushUs_ = 0;
+    perfFrames_ = 0;
+    perfLastLogMs_ = now;
   }
 }
 
-void PlayerUI::drawVolume(uint8_t volumePct) {
-  char buf[12];
-  snprintf(buf, sizeof(buf), "VOL %u%%", static_cast<unsigned>(volumePct));
-  const int16_t textW = static_cast<int16_t>(strlen(buf)) * 12;
-
-  tft_.fillRect(130, 8, TFT_WIDTH - 134, 26, kColorHeaderBg);
-  tft_.setTextColor(kColorTextPrimary, kColorHeaderBg);
-  tft_.setTextSize(2);
-  tft_.setCursor(TFT_WIDTH - 10 - textW, 14);
-  tft_.print(buf);
+void PlayerUI::onScreenEnter(UiScreen screen, int16_t slideDir) {
+  activeScreen_ = screen;
+  pageSlideSpring_.snap(static_cast<float>(slideDir * 28));
+  pageSlideSpring_.setTarget(0.0f);
 }
 
-void PlayerUI::drawTrackInfo(uint8_t trackIndex, uint8_t trackCount, AudioEffect effect,
-                             const char* title) {
-  tft_.fillRect(0, 48, TFT_WIDTH, 82, kColorBg);
+void PlayerUI::triggerVolumeHud(uint8_t volumePct) {
+  hudKind_ = HudKind::Volume;
+  hudVolumePct_ = volumePct;
+  hudExpireMs_ = millis() + 1200UL;
+  hudYSpring_.setTarget(10.0f);
+  hudYSpring_.impulse(45.0f);
+}
 
-  const bool is3d = (effect == AudioEffect::Space3D);
-  char sub[28];
-  snprintf(sub, sizeof(sub), "%02u/%02u %s", static_cast<unsigned>(trackIndex + 1U),
-           static_cast<unsigned>(trackCount), is3d ? "3D SPACE" : "ORIGINAL");
-  const int16_t subW = static_cast<int16_t>(strlen(sub)) * 12;
-  tft_.setTextSize(2);
-  tft_.setTextColor(is3d ? kColorCyan : kColorTextMuted, kColorBg);
-  tft_.setCursor((TFT_WIDTH - subW) / 2, 54);
-  tft_.print(sub);
+void PlayerUI::triggerSeekHud(int32_t deltaSec, uint32_t targetMs, uint32_t durationMs) {
+  hudKind_ = HudKind::Seek;
+  hudSeekDeltaSec_ = deltaSec;
+  hudSeekTargetMs_ = targetMs;
+  hudSeekDurationMs_ = durationMs;
+  hudExpireMs_ = millis() + 1200UL;
+  hudYSpring_.setTarget(10.0f);
+  hudYSpring_.impulse(45.0f);
+}
 
-  const char* safeTitle = (title != nullptr) ? title : "UNKNOWN";
-  const size_t len = strlen(safeTitle);
-  tft_.setTextSize(2);
-  tft_.setTextColor(kColorTextPrimary, kColorBg);
+void PlayerUI::triggerToast(const char* text) {
+  if (text == nullptr) return;
+  hudKind_ = HudKind::Toast;
+  snprintf(hudToast_, sizeof(hudToast_), "%s", text);
+  hudExpireMs_ = millis() + 1350UL;
+  hudYSpring_.setTarget(10.0f);
+  hudYSpring_.impulse(50.0f);
+}
 
-  if (len <= 19U) {
-    const int16_t titleW = static_cast<int16_t>(len) * 12;
-    int16_t titleX = (TFT_WIDTH - titleW) / 2;
-    if (titleX < 4) titleX = 4;
-    tft_.setCursor(titleX, 88);
-    tft_.print(safeTitle);
-  } else {
-    // Wrap cleanly at the last space <= 18 chars so both lines stay centered at size 2.
-    size_t split = 18U;
-    for (size_t i = 18U; i > 0; --i) {
-      if (safeTitle[i] == ' ') {
-        split = i;
-        break;
+void PlayerUI::triggerCoverBounce() {
+  coverBounceSpring_.setTarget(0.0f);
+  coverBounceSpring_.impulse(110.0f);
+}
+
+void PlayerUI::cycleMaskOpacity() {
+  static constexpr uint8_t kLevels[5] = {115, 140, 165, 192, 218};
+  uint8_t next = kLevels[0];
+  for (int i = 0; i < 5; ++i) {
+    if (maskAlpha_ < kLevels[i]) {
+      next = kLevels[i];
+      break;
+    }
+  }
+  maskAlpha_ = next;
+  cachedMaskAlpha_ = 0;
+}
+
+void PlayerUI::adjustMaskOpacity(int32_t deltaPct) {
+  int32_t pct = static_cast<int32_t>(maskOpacityPct()) + deltaPct;
+  if (pct < 20) pct = 20;
+  if (pct > 90) pct = 90;
+  setMaskOpacityPct(static_cast<uint8_t>(pct));
+}
+
+void PlayerUI::setMaskOpacityPct(uint8_t pct) {
+  if (pct < 20) pct = 20;
+  if (pct > 90) pct = 90;
+  maskAlpha_ = static_cast<uint8_t>((static_cast<uint32_t>(pct) * 255U + 50U) / 100U);
+  cachedMaskAlpha_ = 0;
+}
+
+void PlayerUI::cycleUserBrightness() {
+  static constexpr uint8_t kLevels[5] = {20, 40, 60, 80, 100};
+  uint8_t next = kLevels[0];
+  for (int i = 0; i < 5; ++i) {
+    if (userBrightnessPct_ < kLevels[i]) {
+      next = kLevels[i];
+      break;
+    }
+  }
+  userBrightnessPct_ = next;
+  display_.setBrightness(userBrightnessPct_);
+}
+
+void PlayerUI::adjustUserBrightness(int32_t deltaPct) {
+  int32_t pct = static_cast<int32_t>(userBrightnessPct_) + deltaPct;
+  if (pct < 10) pct = 10;
+  if (pct > 100) pct = 100;
+  setUserBrightnessPct(static_cast<uint8_t>(pct));
+}
+
+void PlayerUI::setUserBrightnessPct(uint8_t pct) {
+  if (pct < 10) pct = 10;
+  if (pct > 100) pct = 100;
+  userBrightnessPct_ = pct;
+  display_.setBrightness(userBrightnessPct_);
+}
+
+bool PlayerUI::isAnimating() const {
+  return !pageSlideSpring_.isSettled() ||
+         !homeCursorSpring_.isSettled() ||
+         !browserCursorSpring_.isSettled() ||
+         !browserScrollSpring_.isSettled() ||
+         !effectsCursorSpring_.isSettled() ||
+         !sysCursorSpring_.isSettled() ||
+         !lyricScrollSpring_.isSettled() ||
+         !coverBounceSpring_.isSettled() ||
+         !hudYSpring_.isSettled() ||
+         hudKind_ != HudKind::None;
+}
+
+void PlayerUI::updateAccentSprings(const CoverArt* cover, float dt) {
+  // Dynamically adapt to album cover theme color when available; fallback to fresh sky-blue (#5CC8FF)
+  const bool hasCover = (cover != nullptr && cover->hasCover());
+  accentRSpring_.setTarget(hasCover ? static_cast<float>(cover->accentR()) : 92.0f);
+  accentGSpring_.setTarget(hasCover ? static_cast<float>(cover->accentG()) : 200.0f);
+  accentBSpring_.setTarget(hasCover ? static_cast<float>(cover->accentB()) : 255.0f);
+  accentRSpring_.step(dt);
+  accentGSpring_.step(dt);
+  accentBSpring_.step(dt);
+}
+
+void PlayerUI::ensurePosterBackground(const CoverArt* cover, bool deepMask) {
+  if (posterBg_ == nullptr) return;
+  const bool hasCover = (cover != nullptr && cover->hasCover() && cover->rgb565Pixels() != nullptr);
+  const uint32_t rev = (cover != nullptr) ? cover->revision() : 0U;
+  const uint8_t effectiveMask = deepMask ? static_cast<uint8_t>(maskAlpha_ + ((255 - maskAlpha_) / 2))
+                                         : maskAlpha_;
+
+  if (cachedCoverRev_ == rev && cachedHasCover_ == hasCover &&
+      cachedDeepMask_ == deepMask && cachedMaskAlpha_ == effectiveMask) {
+    return;
+  }
+
+  cachedCoverRev_ = rev;
+  cachedHasCover_ = hasCover;
+  cachedDeepMask_ = deepMask;
+  cachedMaskAlpha_ = effectiveMask;
+
+  if (hasCover) {
+    const uint16_t* src = cover->rgb565Pixels();
+    constexpr int32_t kSrcSz = CoverArt::kSize;
+    constexpr int32_t kCropW = (kSrcSz * TFT_WIDTH) / TFT_HEIGHT;
+    constexpr int32_t kCropX0 = (kSrcSz - kCropW) / 2;
+
+    for (int16_t y = 0; y < TFT_HEIGHT; ++y) {
+      int32_t scrim = effectiveMask;
+      if (y < 48) {
+        scrim += ((48 - y) * 30) / 48;
+      } else if (y > 240) {
+        scrim += ((y - 240) * 46) / 80;
+      }
+      if (scrim > 238) scrim = 238;
+      const uint32_t keep = 256U - static_cast<uint32_t>(scrim);
+
+      const int32_t fy = (static_cast<int32_t>(y) * (kSrcSz - 1) * 256) / (TFT_HEIGHT - 1);
+      const int32_t sy0 = fy >> 8;
+      const int32_t sy1 = (sy0 + 1 < kSrcSz) ? (sy0 + 1) : sy0;
+      const int32_t wy = fy & 0xFF;
+      const int32_t iwy = 256 - wy;
+
+      const uint16_t* row0 = src + static_cast<size_t>(sy0) * kSrcSz;
+      const uint16_t* row1 = src + static_cast<size_t>(sy1) * kSrcSz;
+      uint16_t* dst = posterBg_ + static_cast<size_t>(y) * TFT_WIDTH;
+
+      for (int16_t x = 0; x < TFT_WIDTH; ++x) {
+        const int32_t fx = (kCropX0 * 256) + (static_cast<int32_t>(x) * (kCropW - 1) * 256) / (TFT_WIDTH - 1);
+        const int32_t sx0 = fx >> 8;
+        const int32_t sx1 = (sx0 + 1 < kSrcSz) ? (sx0 + 1) : sx0;
+        const int32_t wx = fx & 0xFF;
+        const int32_t iwx = 256 - wx;
+
+        const uint16_t c00 = row0[sx0];
+        const uint16_t c10 = row0[sx1];
+        const uint16_t c01 = row1[sx0];
+        const uint16_t c11 = row1[sx1];
+
+        const uint32_t r0 = (((c00 >> 11) & 0x1FU) * iwx + ((c10 >> 11) & 0x1FU) * wx) >> 8;
+        const uint32_t r1 = (((c01 >> 11) & 0x1FU) * iwx + ((c11 >> 11) & 0x1FU) * wx) >> 8;
+        const uint32_t r  = (((r0 * iwy + r1 * wy) >> 8) * keep) >> 8;
+
+        const uint32_t g0 = (((c00 >> 5) & 0x3FU) * iwx + ((c10 >> 5) & 0x3FU) * wx) >> 8;
+        const uint32_t g1 = (((c01 >> 5) & 0x3FU) * iwx + ((c11 >> 5) & 0x3FU) * wx) >> 8;
+        const uint32_t g  = (((g0 * iwy + g1 * wy) >> 8) * keep) >> 8;
+
+        const uint32_t b0 = ((c00 & 0x1FU) * iwx + (c10 & 0x1FU) * wx) >> 8;
+        const uint32_t b1 = ((c01 & 0x1FU) * iwx + (c11 & 0x1FU) * wx) >> 8;
+        const uint32_t b  = (((b0 * iwy + b1 * wy) >> 8) * keep) >> 8;
+
+        dst[x] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
       }
     }
-    char line1[24]{};
-    const size_t n1 = (split < sizeof(line1) - 1U) ? split : sizeof(line1) - 1U;
-    memcpy(line1, safeTitle, n1);
-    line1[n1] = '\0';
+  } else if (!deepMask) {
+    // Soft Sky-Blue Mesh Gradient & Luminous Bokeh Orbs ("晴空柔光气泡") when no album cover exists!
+    // Harmonizes seamlessly with the sky-blue cartoon UI & ZCOOL KuaiLe font, zero per-frame CPU cost.
+    struct Orb {
+      float cx, cy, invR2;
+      float r, g, b;
+    };
+    static constexpr Orb kOrbs[4] = {
+        { 46.0f,  74.0f, 1.0f / (115.0f * 115.0f),  62.0f, 155.0f, 235.0f },  // Soft sky-blue upper-left
+        { 204.0f, 132.0f, 1.0f / (110.0f * 110.0f),  48.0f, 195.0f, 210.0f },  // Fresh ice-mint mid-right
+        { 68.0f, 232.0f, 1.0f / (105.0f * 105.0f),  90.0f, 145.0f, 230.0f },  // Gentle azure lower-left
+        { 188.0f,  54.0f, 1.0f / ( 72.0f *  72.0f), 115.0f, 108.0f,  46.0f },  // Subtle warm sunny halo top-right
+    };
 
-    const char* line2 = safeTitle + split;
-    while (*line2 == ' ') ++line2;
+    const uint32_t keep = 256U - static_cast<uint32_t>((effectiveMask * 45U) / 100U);
 
-    const int16_t w1 = static_cast<int16_t>(strlen(line1)) * 12;
-    const int16_t w2 = static_cast<int16_t>(strlen(line2)) * 12;
-    int16_t x1 = (TFT_WIDTH - w1) / 2;
-    int16_t x2 = (TFT_WIDTH - w2) / 2;
-    if (x1 < 4) x1 = 4;
-    if (x2 < 4) x2 = 4;
+    for (int16_t y = 0; y < TFT_HEIGHT; ++y) {
+      uint16_t* row = posterBg_ + static_cast<size_t>(y) * TFT_WIDTH;
+      // Smooth twilight-sky vertical base gradient
+      const float fy = static_cast<float>(y) / static_cast<float>(TFT_HEIGHT);
+      const float baseR = 14.0f - 6.0f * fy;
+      const float baseG = 34.0f - 16.0f * fy;
+      const float baseB = 64.0f - 26.0f * fy;
 
-    tft_.setCursor(x1, 80);
-    tft_.print(line1);
-    tft_.setCursor(x2, 102);
-    tft_.print(line2);
-  }
-}
+      for (int16_t x = 0; x < TFT_WIDTH; ++x) {
+        float r = baseR;
+        float g = baseG;
+        float b = baseB;
 
-void PlayerUI::drawBarSlice(int16_t x, uint16_t fromH, uint16_t toH) {
-  if (toH <= fromH) {
-    return;
-  }
+        for (const Orb& o : kOrbs) {
+          const float dx = static_cast<float>(x) - o.cx;
+          const float dy = static_cast<float>(y) - o.cy;
+          const float d2 = (dx * dx + dy * dy) * o.invR2;
+          if (d2 < 1.0f) {
+            const float falloff = (1.0f - d2) * (1.0f - d2);  // Smooth cubic-like bokeh glow
+            r += o.r * falloff;
+            g += o.g * falloff;
+            b += o.b * falloff;
+          }
+        }
 
-  // Split growing slice across 3 vertical color bands (low/mid/high)
-  auto paintBand = [&](uint16_t lo, uint16_t hi, uint16_t color) {
-    const uint16_t a = (fromH > lo) ? fromH : lo;
-    const uint16_t b = (toH < hi) ? toH : hi;
-    if (b > a) {
-      tft_.fillRect(x, kVisBottom - static_cast<int16_t>(b), kBarWidth,
-                    static_cast<int16_t>(b - a), color);
+        uint32_t ir = (static_cast<uint32_t>(r) * keep) >> 8;
+        uint32_t ig = (static_cast<uint32_t>(g) * keep) >> 8;
+        uint32_t ib = (static_cast<uint32_t>(b) * keep) >> 8;
+        if (ir > 255U) ir = 255U;
+        if (ig > 255U) ig = 255U;
+        if (ib > 255U) ib = 255U;
+        row[x] = PsramCanvas16::rgb565(static_cast<uint8_t>(ir),
+                                       static_cast<uint8_t>(ig),
+                                       static_cast<uint8_t>(ib));
+      }
     }
-  };
-
-  paintBand(0, kBarMidThresh, kColorBarLow);
-  paintBand(kBarMidThresh, kBarHighThresh, kColorBarMid);
-  paintBand(kBarHighThresh, kVisHeight, kColorBarHigh);
-}
-
-void PlayerUI::drawVisualizer(const uint8_t bars[VISUALIZER_BARS]) {
-  for (size_t i = 0; i < VISUALIZER_BARS; ++i) {
-    uint8_t pct = bars[i];
-    if (pct > 100U) pct = 100U;
-
-    const uint16_t newH = static_cast<uint16_t>((static_cast<uint32_t>(pct) * kVisHeight) / 100U);
-    const uint16_t oldH = lastBarHeights_[i];
-    if (newH == oldH) {
-      continue;
-    }
-
-    const int16_t x = kVisLeft + static_cast<int16_t>(i) * kBarPitch;
-    if (newH < oldH) {
-      tft_.fillRect(x, kVisBottom - static_cast<int16_t>(oldH), kBarWidth,
-                    static_cast<int16_t>(oldH - newH), kColorBg);
-    } else {
-      drawBarSlice(x, oldH, newH);
-    }
-    lastBarHeights_[i] = newH;
-  }
-}
-
-void PlayerUI::drawProgress(uint32_t positionMs, uint32_t durationMs) {
-  uint16_t newFillW = 0;
-  if (durationMs > 0) {
-    uint64_t scaled = (static_cast<uint64_t>(positionMs) * kProgInnerW) / durationMs;
-    if (scaled > kProgInnerW) scaled = kProgInnerW;
-    newFillW = static_cast<uint16_t>(scaled);
-  }
-
-  if (newFillW == lastProgFillW_) {
-    return;
-  }
-
-  if (newFillW > lastProgFillW_) {
-    tft_.fillRect(kProgInnerX + static_cast<int16_t>(lastProgFillW_), kProgInnerY,
-                  static_cast<int16_t>(newFillW - lastProgFillW_), kProgInnerH,
-                  kColorCyan);
   } else {
-    tft_.fillRect(kProgInnerX + static_cast<int16_t>(newFillW), kProgInnerY,
-                  static_cast<int16_t>(lastProgFillW_ - newFillW), kProgInnerH,
-                  kColorProgBg);
+    // Crisp Boyish Sky-Blue Cartoon Gradient (#142E52 -> #0B1B33) for menus
+    for (int16_t y = 0; y < TFT_HEIGHT; ++y) {
+      const uint8_t r = static_cast<uint8_t>(22 - (12 * y) / TFT_HEIGHT);
+      const uint8_t g = static_cast<uint8_t>(52 - (28 * y) / TFT_HEIGHT);
+      const uint8_t b = static_cast<uint8_t>(88 - (40 * y) / TFT_HEIGHT);
+      const uint16_t c = PsramCanvas16::rgb565(r, g, b);
+      PsramCanvas16::fillSpan16(posterBg_ + static_cast<size_t>(y) * TFT_WIDTH, TFT_WIDTH, c);
+    }
   }
-  lastProgFillW_ = newFillW;
+}
+
+void PlayerUI::blitBackground(const CoverArt* cover, bool deepMask) {
+  const bool hasCover = (cover != nullptr && cover->hasCover() && cover->rgb565Pixels() != nullptr);
+  if (!hasCover && deepMask) {
+    // Ultra-fast write-only solid sky-navy fill (avoids 153KB PSRAM-to-PSRAM copy!)
+    canvas_.fillScreen(kColBgDeep);
+    return;
+  }
+  ensurePosterBackground(cover, deepMask);
+  if (posterBg_ != nullptr && canvas_.buffer() != nullptr) {
+    memcpy(canvas_.buffer(), posterBg_,
+           static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT * sizeof(uint16_t));
+  } else {
+    canvas_.fillScreen(kColBgDeep);
+  }
+}
+
+void PlayerUI::drawJellyPill(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r,
+                             uint16_t accent, float velocity) {
+  // Subtle velocity-driven stretch (crisp, never mushy)
+  float stretch = fabsf(velocity) * 0.007f;
+  if (stretch > 3.0f) stretch = 3.0f;
+  const int16_t dy = static_cast<int16_t>(stretch * 0.5f);
+  const int16_t dx = static_cast<int16_t>(stretch * 0.35f);
+
+  const int16_t px = x + dx;
+  const int16_t py = y - dy;
+  const int16_t pw = w - dx * 2;
+  const int16_t ph = h + dy * 2;
+
+  // Bold sky-blue cartoon capsule with crisp 2px outline + glossy ice-blue highlight bar
+  canvas_.fillRoundRect(px, py, pw, ph, r, kColPillFill);
+  canvas_.drawRoundRect(px, py, pw, ph, r, accent);
+  canvas_.drawRoundRect(px + 1, py + 1, pw - 2, ph - 2, r > 1 ? r - 1 : 0, kColIce);
+  // Chunky cartoon left indicator bar
+  const int16_t barH = (ph > 16) ? (ph - 16) : (ph - 6);
+  canvas_.fillRoundRect(px + 6, py + (ph - barH) / 2, 5, barH, 2, kColSunny);
+}
+
+void PlayerUI::drawFloatingHud(float dt) {
+  const uint32_t now = millis();
+  if (hudKind_ != HudKind::None && now >= hudExpireMs_) {
+    hudYSpring_.setTarget(-44.0f);
+    if (hudYSpring_.value < -40.0f) {
+      hudKind_ = HudKind::None;
+    }
+  }
+  hudYSpring_.step(dt);
+
+  if (hudKind_ == HudKind::None || hudYSpring_.value <= -40.0f) return;
+
+  const int16_t y = static_cast<int16_t>(lroundf(hudYSpring_.value));
+  const int16_t w = 188;
+  const int16_t h = 32;
+  const int16_t x = (TFT_WIDTH - w) / 2;
+
+  const uint16_t hudAccent = PsramCanvas16::rgb565(
+      static_cast<uint8_t>(constrain(static_cast<int>(accentRSpring_.value), 0, 255)),
+      static_cast<uint8_t>(constrain(static_cast<int>(accentGSpring_.value), 0, 255)),
+      static_cast<uint8_t>(constrain(static_cast<int>(accentBSpring_.value), 0, 255)));
+  const uint16_t hudLight = PsramCanvas16::blend565(hudAccent, kColTextMain, 110);
+
+  // Crisp cartoon pill HUD tinted with active theme color
+  canvas_.fillRoundRect(x, y, w, h, 16, kColBgDeep);
+  canvas_.drawRoundRect(x, y, w, h, 16, hudAccent);
+  canvas_.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 15, hudLight);
+
+  if (hudKind_ == HudKind::Volume) {
+    char pctText[12];
+    snprintf(pctText, sizeof(pctText), "%u%%", static_cast<unsigned>(hudVolumePct_));
+    drawUtf8("VOL", x + 12, y + 21, hudLight);
+
+    const int16_t barX = x + 48;
+    const int16_t barY = y + 11;
+    const int16_t barW = 86;
+    const int16_t barH = 10;
+    canvas_.fillRoundRect(barX, barY, barW, barH, 5, kColCard);
+    const int16_t fillW = static_cast<int16_t>((static_cast<uint32_t>(barW) * hudVolumePct_) / 100U);
+    if (fillW > 0) {
+      canvas_.fillRoundRect(barX, barY, fillW < 8 ? 8 : fillW, barH, 5, hudAccent);
+    }
+    drawUtf8(pctText, x + 142, y + 21, kColTextMain);
+  } else if (hudKind_ == HudKind::Seek) {
+    char tBuf[6];
+    formatTime(hudSeekTargetMs_ / 1000U, tBuf);
+    char label[32];
+    snprintf(label, sizeof(label), "%s %+lds  %s",
+             hudSeekDeltaSec_ >= 0 ? ">>" : "<<",
+             static_cast<long>(hudSeekDeltaSec_),
+             tBuf);
+    drawUtf8Centered(label, TFT_WIDTH / 2, y + 21, kColTextMain);
+  } else if (hudKind_ == HudKind::Toast) {
+    drawUtf8Centered(hudToast_, TFT_WIDTH / 2, y + 21, kColTextMain);
+  }
+}
+
+uint16_t PlayerUI::codecBadgeColor(AudioCodecType codec) {
+  switch (codec) {
+    case AudioCodecType::Flac: return kColSunny;
+    case AudioCodecType::M4a:  return kColIce;
+    case AudioCodecType::Aac:  return kColMint;
+    case AudioCodecType::Wav:  return kColMint;
+    case AudioCodecType::Aiff: return kColSunny;
+    case AudioCodecType::Ogg:  return kColAzure;
+    case AudioCodecType::Mp3:
+    default:                   return kColSky;
+  }
+}
+
+void PlayerUI::drawCodecBadge(int16_t x, int16_t y, AudioCodecType codec) {
+  const char* tag = audioCodecTag(codec);
+  const uint16_t col = codecBadgeColor(codec);
+  const int16_t tw = static_cast<int16_t>(strlen(tag) * 6 + 10);
+  canvas_.fillRoundRect(x, y, tw, 15, 7, kColBgDeep);
+  canvas_.drawRoundRect(x, y, tw, 15, 7, col);
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(col);
+  canvas_.setCursor(x + 5, y + 4);
+  canvas_.print(tag);
+}
+
+void PlayerUI::drawMiniEq(int16_t x, int16_t y, bool playing, uint16_t color) {
+  const uint32_t t = millis() / 90U;
+  for (int i = 0; i < 3; ++i) {
+    int16_t h = 4;
+    if (playing) {
+      const uint32_t step = (t + i * 2U) & 7U;
+      static constexpr int16_t kWave[8] = {4, 7, 11, 13, 10, 6, 9, 12};
+      h = kWave[step];
+    }
+    canvas_.fillRoundRect(x + i * 5, y + (13 - h), 3, h, 1, color);
+  }
+}
+
+void PlayerUI::drawFolderIcon(int16_t x, int16_t y, uint16_t color) {
+  canvas_.fillRoundRect(x, y + 3, 17, 12, 3, color);
+  canvas_.fillRoundRect(x, y + 1, 9, 5, 2, color);
+  canvas_.drawFastHLine(x + 2, y + 5, 13, kColIce);
+}
+
+void PlayerUI::drawMusicIcon(int16_t x, int16_t y, uint16_t color) {
+  canvas_.fillCircle(x + 4, y + 12, 3, color);
+  canvas_.fillCircle(x + 12, y + 10, 3, color);
+  canvas_.fillRect(x + 6, y + 2, 2, 10, color);
+  canvas_.fillRect(x + 14, y + 1, 2, 9, color);
+  canvas_.fillRect(x + 6, y + 1, 10, 3, color);
+}
+
+void PlayerUI::drawUpIcon(int16_t x, int16_t y, uint16_t color) {
+  canvas_.fillTriangle(x + 8, y + 2, x + 2, y + 9, x + 14, y + 9, color);
+  canvas_.fillRoundRect(x + 6, y + 8, 4, 6, 1, color);
+}
+
+void PlayerUI::drawHomeItemIcon(uint8_t index, int16_t cx, int16_t cy, uint16_t color) {
+  switch (index) {
+    case 0:  // Chunky cartoon play button
+      canvas_.fillCircle(cx, cy, 10, kColBgDeep);
+      canvas_.drawCircle(cx, cy, 10, color);
+      canvas_.fillTriangle(cx - 3, cy - 5, cx - 3, cy + 5, cx + 6, cy, color);
+      break;
+    case 1:  // Sky-blue cartoon folder
+      drawFolderIcon(cx - 8, cy - 7, color);
+      break;
+    case 2:  // Chunky EQ sliders
+      canvas_.fillRoundRect(cx - 6, cy - 7, 3, 14, 1, color);
+      canvas_.fillRoundRect(cx - 1, cy - 7, 3, 14, 1, color);
+      canvas_.fillRoundRect(cx + 4, cy - 7, 3, 14, 1, color);
+      canvas_.fillCircle(cx - 5, cy - 2, 3, kColSunny);
+      canvas_.fillCircle(cx, cy + 3, 3, kColIce);
+      canvas_.fillCircle(cx + 5, cy - 4, 3, kColMint);
+      break;
+    case 3:  // Cartoon loop pill
+      canvas_.drawRoundRect(cx - 8, cy - 5, 16, 10, 4, color);
+      canvas_.fillTriangle(cx + 4, cy - 8, cx + 9, cy - 5, cx + 4, cy - 2, kColSunny);
+      canvas_.fillTriangle(cx - 4, cy + 8, cx - 9, cy + 5, cx - 4, cy + 2, kColIce);
+      break;
+    case 4:  // Cartoon chip / settings badge
+      canvas_.fillRoundRect(cx - 8, cy - 8, 16, 16, 5, kColBgDeep);
+      canvas_.drawRoundRect(cx - 8, cy - 8, 16, 16, 5, color);
+      canvas_.fillCircle(cx, cy, 3, kColSunny);
+      break;
+    default:
+      break;
+  }
+}
+
+void PlayerUI::setTransparentFont(const uint8_t* font) {
+  if (activeFont_ != font) {
+    activeFont_ = font;
+    u8g2_.setFont(font);
+    u8g2_.setFontMode(1);
+  }
+}
+
+void PlayerUI::selectFontForCodepoint(uint32_t cp) {
+  // Fast zero-Flash-lookup primary font selection; fallback happens only if drawGlyph() returns 0!
+  if (cp < 0x0080U) {
+    setTransparentFont(u8g2_font_wqy16_t_gb2312);
+  } else if (cp >= 0xAC00U && cp <= 0xD7AFU) {
+    setTransparentFont(u8g2_font_unifont_t_korean2);
+  } else if ((cp >= 0x3040U && cp <= 0x30FFU) || (cp >= 0x31F0U && cp <= 0x31FFU)) {
+    setTransparentFont(u8g2_font_unifont_t_japanese3);
+  } else if (cp >= 0x4E00U && cp <= 0x9FFFU) {
+    setTransparentFont(u8g2_font_wqy16_t_gb2312);
+  } else {
+    setTransparentFont(u8g2_font_unifont_t_latin);
+  }
+}
+
+int16_t PlayerUI::measureUtf8Width(const char* text) {
+  if (text == nullptr) return 0;
+  int16_t width = 0;
+  const char* p = text;
+  while (*p != '\0') {
+    const uint32_t cp = nextUtf8Codepoint(p);
+    if (cp == 0) break;
+    const AaGlyph* g = findAaGlyph(cp);
+    width += (g != nullptr) ? static_cast<int16_t>(g->xAdv) : ((cp < 0x80U) ? 8 : 16);
+  }
+  return width;
+}
+
+void PlayerUI::drawUtf8(const char* text, int16_t x, int16_t baselineY, uint16_t fg) {
+  if (text == nullptr) return;
+  u8g2_.setForegroundColor(fg);
+  int16_t curX = x;
+  const char* p = text;
+  while (*p != '\0') {
+    const uint32_t cp = nextUtf8Codepoint(p);
+    if (cp == 0) break;
+    const AaGlyph* g = findAaGlyph(cp);
+    if (g != nullptr) {
+      curX += drawAaGlyphToCanvas(canvas_, *g, curX, baselineY, fg, 0, TFT_WIDTH);
+    } else {
+      selectFontForCodepoint(cp);
+      int16_t gw = 0;
+      if (curX >= -16 && curX < TFT_WIDTH) {
+        gw = u8g2_.drawGlyph(curX, baselineY, static_cast<uint16_t>(cp));
+        if (gw == 0 && cp >= 0x80U) {
+          setTransparentFont(u8g2_font_unifont_t_chinese3);
+          gw = u8g2_.drawGlyph(curX, baselineY, static_cast<uint16_t>(cp));
+        }
+      }
+      if (gw <= 0) gw = (cp < 0x80U) ? 8 : 16;
+      curX += gw;
+    }
+  }
+}
+
+void PlayerUI::drawUtf8Centered(const char* text, int16_t cx, int16_t baselineY, uint16_t fg) {
+  const int16_t w = measureUtf8Width(text);
+  drawUtf8(text, cx - w / 2, baselineY, fg);
+}
+
+void PlayerUI::drawUtf8Clipped(const char* text, int16_t x, int16_t baselineY,
+                               int16_t maxWidth, uint16_t fg) {
+  if (text == nullptr || maxWidth <= 0) return;
+  u8g2_.setForegroundColor(fg);
+  int16_t curX = x;
+  const int16_t limitX = x + maxWidth;
+  const char* p = text;
+  while (*p != '\0') {
+    const uint32_t cp = nextUtf8Codepoint(p);
+    if (cp == 0) break;
+    const AaGlyph* g = findAaGlyph(cp);
+    const int16_t estW = (g != nullptr) ? static_cast<int16_t>(g->xAdv) : ((cp < 0x80U) ? 8 : 16);
+    if (curX + estW > limitX) {
+      if (limitX - curX >= 10) {
+        const AaGlyph* dot = findAaGlyph('.');
+        if (dot != nullptr) {
+          curX += drawAaGlyphToCanvas(canvas_, *dot, curX, baselineY, fg, x, limitX);
+          drawAaGlyphToCanvas(canvas_, *dot, curX, baselineY, fg, x, limitX);
+        }
+      }
+      break;
+    }
+    if (g != nullptr) {
+      curX += drawAaGlyphToCanvas(canvas_, *g, curX, baselineY, fg, x, limitX);
+    } else {
+      selectFontForCodepoint(cp);
+      int16_t gw = u8g2_.drawGlyph(curX, baselineY, static_cast<uint16_t>(cp));
+      if (gw == 0 && cp >= 0x80U) {
+        setTransparentFont(u8g2_font_unifont_t_chinese3);
+        gw = u8g2_.drawGlyph(curX, baselineY, static_cast<uint16_t>(cp));
+      }
+      if (gw <= 0) gw = estW;
+      curX += gw;
+    }
+  }
+}
+
+void PlayerUI::drawUtf8Marquee(const char* text, int16_t x, int16_t baselineY,
+                               int16_t maxWidth, uint16_t fg, uint32_t nowMs) {
+  if (text == nullptr) return;
+  const int16_t fullW = measureUtf8Width(text);
+  if (fullW <= maxWidth) {
+    drawUtf8(text, x + (maxWidth - fullW) / 2, baselineY, fg);
+    return;
+  }
+
+  if (lastMarqueeText_ != text) {
+    lastMarqueeText_ = text;
+    marqueeStartMs_ = nowMs;
+  }
+
+  const uint32_t elapsed = nowMs - marqueeStartMs_;
+  const int16_t overflow = fullW - maxWidth;
+  int16_t scrollPx = 0;
+  if (elapsed > 1200U) {
+    const uint32_t moveDur = static_cast<uint32_t>(overflow) * 28U;
+    const uint32_t cycle = moveDur + 2600U;
+    const uint32_t t = (elapsed - 1200U) % cycle;
+    if (t < moveDur) {
+      scrollPx = static_cast<int16_t>(t / 28U);
+    } else if (t < moveDur + 1300U) {
+      scrollPx = overflow;
+    } else {
+      scrollPx = 0;
+    }
+  }
+
+  u8g2_.setForegroundColor(fg);
+  int16_t curX = x - scrollPx;
+  const int16_t rightEdge = x + maxWidth;
+  const char* p = text;
+  while (*p != '\0') {
+    const uint32_t cp = nextUtf8Codepoint(p);
+    if (cp == 0) break;
+    const AaGlyph* g = findAaGlyph(cp);
+    const int16_t estW = (g != nullptr) ? static_cast<int16_t>(g->xAdv) : ((cp < 0x80U) ? 8 : 16);
+    if (g != nullptr) {
+      if (curX + estW > x && curX < rightEdge) {
+        drawAaGlyphToCanvas(canvas_, *g, curX, baselineY, fg, x, rightEdge);
+      }
+      curX += estW;
+    } else if (curX >= x && curX + estW <= rightEdge) {
+      selectFontForCodepoint(cp);
+      int16_t gw = u8g2_.drawGlyph(curX, baselineY, static_cast<uint16_t>(cp));
+      curX += (gw > 0) ? gw : estW;
+    } else {
+      curX += estW;
+    }
+  }
 }
 
 void PlayerUI::formatTime(uint32_t totalSeconds, char out[6]) {
-  uint32_t mins = totalSeconds / 60U;
-  if (mins > 99U) mins = 99U;
+  const uint32_t mins = totalSeconds / 60U;
   const uint32_t secs = totalSeconds % 60U;
-  snprintf(out, 6, "%02lu:%02lu", static_cast<unsigned long>(mins),
+  snprintf(out, 6, "%02lu:%02lu",
+           static_cast<unsigned long>(mins % 100U),
            static_cast<unsigned long>(secs));
 }
 
-void PlayerUI::drawTimeRow(uint32_t positionMs, uint32_t durationMs) {
-  const uint32_t posSec = positionMs / 1000U;
-  const uint32_t durSec = durationMs / 1000U;
-  char buf[6];
-
-  if (posSec != lastPosSec_) {
-    formatTime(posSec, buf);
-    tft_.setTextSize(2);
-    tft_.setTextColor(kColorTextPrimary, kColorBg);
-    tft_.setCursor(kProgX, kTimeY);
-    tft_.print(buf);
-    lastPosSec_ = posSec;
-  }
-
-  if (durSec != lastDurSec_) {
-    formatTime(durSec, buf);
-    tft_.setTextSize(2);
-    tft_.setTextColor(kColorTextMuted, kColorBg);
-    tft_.setCursor(TFT_WIDTH - kProgX - 60, kTimeY);
-    tft_.print(buf);
-    lastDurSec_ = durSec;
-  }
+void PlayerUI::showMessage(const char* headline, const char* line1, const char* line2) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  blitBackground(nullptr, true);
+  canvas_.fillRoundRect(16, 86, TFT_WIDTH - 32, 136, 18, kColCard);
+  canvas_.drawRoundRect(16, 86, TFT_WIDTH - 32, 136, 18, kColSky);
+  drawUtf8Centered(headline != nullptr ? headline : "ESPUNE", TFT_WIDTH / 2, 128, kColSunny);
+  if (line1 != nullptr) drawUtf8Centered(line1, TFT_WIDTH / 2, 164, kColTextMain);
+  if (line2 != nullptr) drawUtf8Centered(line2, TFT_WIDTH / 2, 192, kColTextSoft);
+  finishFrame(t0);
 }
 
-void PlayerUI::render(const PlayerSnapshot& snap) {
-  if (!hasRendered_ || snap.status != lastStatus_) {
-    drawStatus(snap.status);
-    lastStatus_ = snap.status;
+void PlayerUI::renderHome(uint8_t cursor, const PlayerSnapshot& snap,
+                          const SdMusicLibrary& lib, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  // Crisp Cartoon Header Pill
+  canvas_.fillRoundRect(12 + slideX, 8, 96, 26, 13, kColCard);
+  canvas_.drawRoundRect(12 + slideX, 8, 96, 26, 13, kColSky);
+  canvas_.setTextSize(2);
+  canvas_.setTextColor(kColTextMain);
+  canvas_.setCursor(22 + slideX, 14);
+  canvas_.print("espune");
+  canvas_.fillCircle(99 + slideX, 21, 3, kColSunny);
+
+  // Top-right volume + live mini-EQ pill
+  const bool playing = (snap.status == PlaybackStatus::Playing && snap.trackCount > 0);
+  canvas_.fillRoundRect(164 + slideX, 9, 64, 24, 12, kColCard);
+  canvas_.drawRoundRect(164 + slideX, 9, 64, 24, 12, playing ? kColSky : kColCardBorder);
+  drawMiniEq(172 + slideX, 14, playing, playing ? kColSky : kColTextMuted);
+  char volTxt[8];
+  snprintf(volTxt, sizeof(volTxt), "%u%%", static_cast<unsigned>(snap.volumePct));
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColTextMain);
+  canvas_.setCursor(194 + slideX, 17);
+  canvas_.print(volTxt);
+
+  constexpr int16_t kListTop = 44;
+  constexpr int16_t kRowH = 48;
+  constexpr int16_t kCardH = 42;
+
+  homeCursorSpring_.setTarget(static_cast<float>(kListTop + cursor * kRowH));
+  homeCursorSpring_.step(dt);
+
+  // Draw unselected solid cartoon cards first (blazing fast, zero alpha reads!)
+  for (uint8_t i = 0; i < 5; ++i) {
+    if (i == cursor) continue;
+    const int16_t y = kListTop + i * kRowH;
+    canvas_.fillRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 13, kColCard);
+    canvas_.drawRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 13, kColCardBorder);
   }
 
-  if (!hasRendered_ || snap.volumePct != lastVolumePct_) {
-    drawVolume(snap.volumePct);
-    lastVolumePct_ = snap.volumePct;
+  // Draw Q-bounce sky-blue cartoon jelly capsule on top
+  drawJellyPill(12 + slideX,
+                static_cast<int16_t>(lroundf(homeCursorSpring_.value)),
+                TFT_WIDTH - 24, kCardH, 13, kColSky, homeCursorSpring_.velocity);
+
+  const char* titles[5] = {"正在播放", "音乐库", "音效空间", "循环模式", "系统信息"};
+  char subs[5][44];
+  snprintf(subs[0], sizeof(subs[0]), "%s",
+           (snap.trackCount > 0 && snap.trackTitle != nullptr) ? snap.trackTitle : "暂未播放歌曲");
+  snprintf(subs[1], sizeof(subs[1]), "%s",
+           lib.isMounted() ? "浏览 TF 卡全部音乐" : "未检测到 TF 卡");
+  snprintf(subs[2], sizeof(subs[2]), "当前: %s", audioEffectNameZh(snap.effect));
+  snprintf(subs[3], sizeof(subs[3]), "当前: %s", playModeLabel(snap.playMode));
+  snprintf(subs[4], sizeof(subs[4]), "遮罩 %u%% · TF %lluGB",
+           static_cast<unsigned>(maskOpacityPct()),
+           static_cast<unsigned long long>(lib.cardSizeMB() / 1024ULL));
+
+  for (uint8_t i = 0; i < 5; ++i) {
+    const int16_t y = kListTop + i * kRowH;
+    const bool sel = (i == cursor);
+    drawHomeItemIcon(i, 36 + slideX, y + kCardH / 2, sel ? kColIce : kColSky);
+    drawUtf8Clipped(titles[i], 56 + slideX, y + 19, 144, sel ? kColTextMain : kColTextSoft);
+    drawUtf8Clipped(subs[i], 56 + slideX, y + 36, 150, sel ? kColIce : kColTextMuted);
+
+    const uint16_t chevCol = sel ? kColSunny : kColCardBorder;
+    const int16_t cx = TFT_WIDTH - 24 + slideX;
+    const int16_t cy = y + kCardH / 2;
+    canvas_.drawLine(cx - 3, cy - 4, cx + 1, cy, chevCol);
+    canvas_.drawLine(cx + 1, cy, cx - 3, cy + 4, chevCol);
   }
 
-  if (!hasRendered_ || snap.trackIndex != lastTrackIndex_ ||
-      snap.trackCount != lastTrackCount_ || snap.effect != lastEffect_ ||
-      snap.trackTitle != lastTrackTitle_) {
-    drawTrackInfo(snap.trackIndex, snap.trackCount, snap.effect, snap.trackTitle);
-    lastTrackIndex_ = snap.trackIndex;
-    lastTrackCount_ = snap.trackCount;
-    lastEffect_ = snap.effect;
-    lastTrackTitle_ = snap.trackTitle;
+  canvas_.fillRoundRect(14, 292, TFT_WIDTH - 28, 22, 11, kColCard);
+  canvas_.drawRoundRect(14, 292, TFT_WIDTH - 28, 22, 11, kColCardBorder);
+  drawUtf8Centered("拧选 · 短按进 · 长按退", TFT_WIDTH / 2, 308, kColTextSoft);
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
+}
+
+void PlayerUI::renderBrowser(const char* currentDir, const SdBrowserItem* items,
+                             uint16_t count, uint16_t cursor, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  const char* dirLabel = (currentDir != nullptr && strcmp(currentDir, "/") != 0)
+                             ? (strrchr(currentDir, '/') ? strrchr(currentDir, '/') + 1 : currentDir)
+                             : "音乐库";
+  drawUtf8Clipped(dirLabel, 16 + slideX, 27, 150, kColTextMain);
+
+  char cntBuf[16];
+  snprintf(cntBuf, sizeof(cntBuf), "%u/%u",
+           count > 0 ? static_cast<unsigned>(cursor + 1U) : 0U,
+           static_cast<unsigned>(count));
+  canvas_.fillRoundRect(172 + slideX, 10, 56, 20, 10, kColCard);
+  canvas_.drawRoundRect(172 + slideX, 10, 56, 20, 10, kColSky);
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColIce);
+  canvas_.setCursor(182 + slideX, 16);
+  canvas_.print(cntBuf);
+
+  if (count == 0 || items == nullptr) {
+    canvas_.fillRoundRect(20, 110, TFT_WIDTH - 40, 80, 16, kColCard);
+    canvas_.drawRoundRect(20, 110, TFT_WIDTH - 40, 80, 16, kColSky);
+    drawUtf8Centered("此目录暂无支持歌曲", TFT_WIDTH / 2, 148, kColTextMain);
+    drawUtf8Centered("长按旋钮返回上一级", TFT_WIDTH / 2, 174, kColTextSoft);
+    drawFloatingHud(dt);
+    finishFrame(t0);
+    return;
   }
 
-  drawVisualizer(snap.bars);
-  drawProgress(snap.positionMs, snap.durationMs);
-  drawTimeRow(snap.positionMs, snap.durationMs);
-  hasRendered_ = true;
+  constexpr int16_t kListTop = 40;
+  constexpr int16_t kRowH = 44;
+  constexpr int16_t kCardH = 38;
+  constexpr int16_t kVisibleRows = 6;
+
+  float targetScroll = browserScrollSpring_.target;
+  const float maxScroll = (count > kVisibleRows)
+                              ? static_cast<float>((count - kVisibleRows) * kRowH)
+                              : 0.0f;
+  const float cursorRowY = static_cast<float>(cursor * kRowH);
+  if (cursorRowY < targetScroll) {
+    targetScroll = cursorRowY;
+  } else if (cursorRowY > targetScroll + static_cast<float>((kVisibleRows - 1) * kRowH)) {
+    targetScroll = cursorRowY - static_cast<float>((kVisibleRows - 1) * kRowH);
+  }
+  if (targetScroll < 0.0f) targetScroll = 0.0f;
+  if (targetScroll > maxScroll) targetScroll = maxScroll;
+
+  const String dirStr(currentDir != nullptr ? currentDir : "/");
+  if (lastBrowserDir_ != dirStr || lastBrowserCount_ != count) {
+    lastBrowserDir_ = dirStr;
+    lastBrowserCount_ = count;
+    browserScrollSpring_.snap(targetScroll);
+    browserCursorSpring_.snap(cursorRowY - targetScroll);
+  } else {
+    // If wrapping across a long list (> 3 rows jump), start spring near destination so it never flies off-screen
+    if (fabsf(targetScroll - browserScrollSpring_.value) > static_cast<float>(kRowH * 3)) {
+      const float dir = (targetScroll > browserScrollSpring_.value) ? -1.0f : 1.0f;
+      browserScrollSpring_.snap(targetScroll + dir * static_cast<float>(kRowH));
+    }
+    browserScrollSpring_.setTarget(targetScroll);
+    browserScrollSpring_.step(dt);
+    // Always target cursor position relative to targetScroll so pill NEVER escapes [0 .. (kVisibleRows-1)*kRowH]
+    browserCursorSpring_.setTarget(cursorRowY - targetScroll);
+    browserCursorSpring_.step(dt);
+  }
+
+  constexpr int16_t kMaxPillOffset = (kVisibleRows - 1) * kRowH;
+  float clampedPillOff = browserCursorSpring_.value;
+  if (clampedPillOff < 0.0f) clampedPillOff = 0.0f;
+  if (clampedPillOff > static_cast<float>(kMaxPillOffset)) clampedPillOff = static_cast<float>(kMaxPillOffset);
+
+  const int32_t firstIdx = static_cast<int32_t>(floorf(browserScrollSpring_.value / kRowH));
+  const int32_t startIdx = (firstIdx > 0) ? (firstIdx - 1) : 0;
+  const int32_t endIdx = (firstIdx + kVisibleRows < static_cast<int32_t>(count))
+                             ? (firstIdx + kVisibleRows)
+                             : static_cast<int32_t>(count - 1);
+
+  // Draw unselected cartoon cards strictly inside viewport [kListTop .. TFT_HEIGHT - 6]
+  for (int32_t i = startIdx; i <= endIdx; ++i) {
+    if (static_cast<uint16_t>(i) == cursor) continue;
+    const int16_t y = kListTop + static_cast<int16_t>(lroundf(static_cast<float>(i * kRowH) - browserScrollSpring_.value));
+    if (y < kListTop || (y + kCardH) > (TFT_HEIGHT - 4)) continue;
+    canvas_.fillRoundRect(10 + slideX, y, TFT_WIDTH - 26, kCardH, 12, kColCard);
+    canvas_.drawRoundRect(10 + slideX, y, TFT_WIDTH - 26, kCardH, 12, kColCardBorder);
+  }
+
+  // Draw jelly highlight capsule strictly clamped inside viewport
+  const int16_t pillY = kListTop + static_cast<int16_t>(lroundf(clampedPillOff));
+  drawJellyPill(10 + slideX, pillY, TFT_WIDTH - 26, kCardH, 12,
+                kColSky, browserCursorSpring_.velocity);
+
+  // Draw icons, titles, and codec badges strictly inside viewport
+  for (int32_t i = startIdx; i <= endIdx; ++i) {
+    const int16_t y = kListTop + static_cast<int16_t>(lroundf(static_cast<float>(i * kRowH) - browserScrollSpring_.value));
+    if (y < kListTop || (y + kCardH) > (TFT_HEIGHT - 4)) continue;
+
+    const SdBrowserItem& item = items[i];
+    const bool sel = (static_cast<uint16_t>(i) == cursor);
+
+    if (item.isParent) {
+      drawUpIcon(22 + slideX, y + 11, sel ? kColIce : kColSky);
+    } else if (item.isDir) {
+      drawFolderIcon(22 + slideX, y + 11, sel ? kColSunny : kColSky);
+    } else {
+      drawMusicIcon(22 + slideX, y + 11, sel ? kColIce : kColSky);
+    }
+
+    const int16_t textMaxW = item.isDir ? 166 : 120;
+    drawUtf8Clipped(item.displayName != nullptr ? item.displayName : "?",
+                    46 + slideX, y + 25, textMaxW,
+                    sel ? kColTextMain : kColTextSoft);
+
+    if (!item.isDir && !item.isParent) {
+      drawCodecBadge(TFT_WIDTH - 58 + slideX, y + 11, item.codec);
+    }
+  }
+
+  if (count > kVisibleRows) {
+    const int16_t trackTop = kListTop + 4;
+    const int16_t trackH = kVisibleRows * kRowH - 12;
+    canvas_.fillRoundRect(TFT_WIDTH - 8, trackTop, 4, trackH, 2, kColCard);
+    int16_t thumbH = static_cast<int16_t>((static_cast<int32_t>(trackH) * kVisibleRows) / count);
+    if (thumbH < 22) thumbH = 22;
+    const float frac = (maxScroll > 0.0f) ? (browserScrollSpring_.value / maxScroll) : 0.0f;
+    const int16_t thumbY = trackTop + static_cast<int16_t>(frac * (trackH - thumbH));
+    canvas_.fillRoundRect(TFT_WIDTH - 9, thumbY, 6, thumbH, 3, kColSky);
+  }
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
+}
+
+void PlayerUI::renderPlayer(const PlayerSnapshot& snap, AudioCodecType codec,
+                            const LrcLyrics* lyrics, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  const uint32_t now = millis();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+  coverBounceSpring_.step(dt);
+
+  // Dynamic theme colors extracted from album cover (smoothly interpolated via springs)
+  const uint16_t theme = PsramCanvas16::rgb565(
+      static_cast<uint8_t>(constrain(static_cast<int>(accentRSpring_.value), 0, 255)),
+      static_cast<uint8_t>(constrain(static_cast<int>(accentGSpring_.value), 0, 255)),
+      static_cast<uint8_t>(constrain(static_cast<int>(accentBSpring_.value), 0, 255)));
+  const uint16_t themeLight = PsramCanvas16::blend565(theme, kColTextMain, 120);
+  const uint16_t themeDark = PsramCanvas16::blend565(kColBgDeep, theme, 82);
+
+  // Full-screen album poster with adjustable black translucent mask
+  blitBackground(cover, false);
+
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+  const int16_t bounceY = static_cast<int16_t>(lroundf(coverBounceSpring_.value * 0.16f));
+
+  // Top bar
+  drawCodecBadge(14 + slideX, 10, codec);
+
+  const char* fxTag = effectShortTag(snap.effect);
+  const int16_t fxW = static_cast<int16_t>(strlen(fxTag) * 6 + 12);
+  const int16_t fxX = 64 + slideX;
+  canvas_.fillRoundRect(fxX, 10, fxW, 15, 7, kColBgDeep);
+  canvas_.drawRoundRect(fxX, 10, fxW, 15, 7,
+                        snap.effect == AudioEffect::Original ? kColCardBorder : theme);
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(snap.effect == AudioEffect::Original ? kColTextSoft : themeLight);
+  canvas_.setCursor(fxX + 6, 14);
+  canvas_.print(fxTag);
+
+  char idxBuf[16];
+  snprintf(idxBuf, sizeof(idxBuf), "%u/%u",
+           snap.trackCount > 0 ? static_cast<unsigned>(snap.trackIndex + 1U) : 0U,
+           static_cast<unsigned>(snap.trackCount));
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColTextSoft);
+  canvas_.setCursor(TFT_WIDTH - 46 + slideX, 14);
+  canvas_.print(idxBuf);
+
+  // Song Title floating over poster
+  const char* title = (snap.trackTitle != nullptr && snap.trackTitle[0] != '\0')
+                          ? snap.trackTitle
+                          : "未选择歌曲";
+  drawUtf8Marquee(title, 14 + slideX, 48 + bounceY, TFT_WIDTH - 28, kColTextMain, now);
+
+  // Dynamic theme underline under title
+  canvas_.fillRoundRect(78 + slideX, 56 + bounceY, 54, 3, 1, theme);
+  canvas_.fillRoundRect(136 + slideX, 56 + bounceY, 26, 3, 1, themeLight);
+
+  // 5-Line Floating Synced Lyrics Stage (y = 68..248)
+  const bool hasLrc = (lyrics != nullptr && lyrics->hasLyrics());
+  if (hasLrc) {
+    const int32_t curIdx = lyrics->findActiveLine(snap.positionMs);
+    constexpr float kLineSpacing = 32.0f;
+    if (lastLyricsPtr_ != lyrics) {
+      lastLyricsPtr_ = lyrics;
+      lastLyricIdx_ = curIdx;
+      lyricScrollSpring_.snap(static_cast<float>((curIdx >= 0 ? curIdx : 0) * kLineSpacing));
+    } else if (curIdx != lastLyricIdx_) {
+      lastLyricIdx_ = curIdx;
+      lyricScrollSpring_.setTarget(static_cast<float>((curIdx >= 0 ? curIdx : 0) * kLineSpacing));
+    }
+    lyricScrollSpring_.step(dt);
+
+    // Dynamic-tinted translucent pill behind active center lyric line
+    canvas_.fillAlphaRoundRect(10 + slideX, 142, TFT_WIDTH - 20, 30, 14, themeDark, 150);
+    canvas_.drawRoundRect(10 + slideX, 142, TFT_WIDTH - 20, 30, 14, theme);
+
+    const int32_t baseLine = (curIdx >= 0) ? curIdx : 0;
+    for (int32_t offset = -2; offset <= 2; ++offset) {
+      const int32_t lineIdx = baseLine + offset;
+      const char* lineText = lyrics->lineText(lineIdx);
+      if (lineText == nullptr || lineText[0] == '\0') continue;
+
+      const float yFloat = 162.0f + (static_cast<float>(lineIdx) * kLineSpacing - lyricScrollSpring_.value);
+      const int16_t baselineY = static_cast<int16_t>(lroundf(yFloat));
+      if (baselineY < 78 || baselineY > 246) continue;
+
+      const int32_t dist = abs(lineIdx - curIdx);
+      const uint16_t col = (dist == 0) ? kColTextMain : ((dist == 1) ? kColTextSoft : kColTextMuted);
+
+      const int16_t w = measureUtf8Width(lineText);
+      if (w <= TFT_WIDTH - 28) {
+        drawUtf8(lineText, TFT_WIDTH / 2 - w / 2 + slideX, baselineY, col);
+      } else if (dist == 0) {
+        drawUtf8Marquee(lineText, 16 + slideX, baselineY, TFT_WIDTH - 32, col, now);
+      } else {
+        drawUtf8Clipped(lineText, 16 + slideX, baselineY, TFT_WIDTH - 32, col);
+      }
+    }
+  } else {
+    // No LRC: let the full-screen album poster shine, with a clean compact HiFi spec & mode pill
+    canvas_.fillAlphaRoundRect(20 + slideX, 194 + bounceY, TFT_WIDTH - 40, 48, 14, themeDark, 145);
+    canvas_.drawRoundRect(20 + slideX, 194 + bounceY, TFT_WIDTH - 40, 48, 14, theme);
+
+    char specBuf[44];
+    snprintf(specBuf, sizeof(specBuf), "%.1f kHz  ·  %lu kbps",
+             static_cast<double>(snap.sampleRate) / 1000.0,
+             static_cast<unsigned long>(snap.bitrate / 1000U));
+    drawUtf8Centered(specBuf, TFT_WIDTH / 2 + slideX, 214 + bounceY, kColTextMain);
+
+    char subBuf[48];
+    snprintf(subBuf, sizeof(subBuf), "%s  ·  %s",
+             audioEffectNameZh(snap.effect), playModeLabel(snap.playMode));
+    drawUtf8Centered(subBuf, TFT_WIDTH / 2 + slideX, 234 + bounceY, themeLight);
+  }
+
+  // Bottom Dynamic-Themed Cartoon Progress Bar (y = 259)
+  const int16_t barX = 16 + slideX;
+  const int16_t barY = 259;
+  const int16_t barW = TFT_WIDTH - 32;
+  const int16_t barH = 8;
+  canvas_.fillRoundRect(barX, barY, barW, barH, 4, themeDark);
+
+  int16_t fillW = 0;
+  if (snap.durationMs > 0) {
+    uint32_t clamped = (snap.positionMs > snap.durationMs) ? snap.durationMs : snap.positionMs;
+    fillW = static_cast<int16_t>((static_cast<uint64_t>(barW) * clamped) / snap.durationMs);
+  }
+  if (fillW > 0) {
+    canvas_.fillRoundRect(barX, barY, fillW < 8 ? 8 : fillW, barH, 4, theme);
+    if (fillW > 12) {
+      canvas_.drawFastHLine(barX + 4, barY + 1, fillW - 8, themeLight);
+    }
+  }
+  // Chunky cartoon round thumb with dynamic theme core
+  const int16_t knobX = barX + ((fillW > barW) ? barW : fillW);
+  canvas_.fillCircle(knobX, barY + 4, 6, kColTextMain);
+  canvas_.fillCircle(knobX, barY + 4, 3, theme);
+
+  // Timestamps + Dynamic-Themed Play/Pause Pill
+  char posStr[6];
+  char durStr[6];
+  formatTime(snap.positionMs / 1000U, posStr);
+  formatTime(snap.durationMs / 1000U, durStr);
+
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColTextSoft);
+  canvas_.setCursor(16 + slideX, 279);
+  canvas_.print(posStr);
+  canvas_.setCursor(TFT_WIDTH - 46 + slideX, 279);
+  canvas_.print(durStr);
+
+  const bool isPlaying = (snap.status == PlaybackStatus::Playing);
+  canvas_.fillRoundRect(78 + slideX, 274, 84, 24, 12, themeDark);
+  canvas_.drawRoundRect(78 + slideX, 274, 84, 24, 12, isPlaying ? theme : kColCardBorder);
+  if (isPlaying) {
+    canvas_.fillTriangle(92 + slideX, 281, 92 + slideX, 291, 100 + slideX, 286, themeLight);
+    drawUtf8("播放中", 106 + slideX, 292, kColTextMain);
+  } else {
+    canvas_.fillRect(92 + slideX, 281, 3, 10, themeLight);
+    canvas_.fillRect(97 + slideX, 281, 3, 10, themeLight);
+    drawUtf8("已暂停", 106 + slideX, 292, kColTextSoft);
+  }
+
+  canvas_.setTextSize(1);
+  canvas_.setTextColor(kColTextMuted);
+  canvas_.setCursor(28 + slideX, 306);
+  canvas_.print("HOLD+TURN:SEEK   HOLD:MENU");
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
+}
+
+void PlayerUI::renderEffects(uint8_t cursor, AudioEffect activeEffect, const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  drawUtf8("音效空间", 16 + slideX, 27, kColTextMain);
+  canvas_.fillRoundRect(144 + slideX, 8, 84, 24, 12, kColCard);
+  canvas_.drawRoundRect(144 + slideX, 8, 84, 24, 12, kColSky);
+  drawUtf8Centered("实时生效", 186 + slideX, 26, kColIce);
+
+  constexpr int16_t kListTop = 48;
+  constexpr int16_t kRowH = 60;
+  constexpr int16_t kCardH = 52;
+  constexpr uint8_t kCount = static_cast<uint8_t>(AudioEffect::Count);
+
+  effectsCursorSpring_.setTarget(static_cast<float>(kListTop + cursor * kRowH));
+  effectsCursorSpring_.step(dt);
+
+  for (uint8_t i = 0; i < kCount; ++i) {
+    if (i == cursor) continue;
+    const int16_t y = kListTop + i * kRowH;
+    canvas_.fillRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCard);
+    canvas_.drawRoundRect(12 + slideX, y, TFT_WIDTH - 24, kCardH, 12, kColCardBorder);
+  }
+
+  drawJellyPill(12 + slideX,
+                static_cast<int16_t>(lroundf(effectsCursorSpring_.value)),
+                TFT_WIDTH - 24, kCardH, 12, kColSky, effectsCursorSpring_.velocity);
+
+  for (uint8_t i = 0; i < kCount; ++i) {
+    const AudioEffect fx = static_cast<AudioEffect>(i);
+    const int16_t y = kListTop + i * kRowH;
+    const bool sel = (i == cursor);
+    const bool active = (fx == activeEffect);
+
+    drawUtf8Clipped(audioEffectNameZh(fx), 24 + slideX, y + 21, 150,
+                    sel ? kColTextMain : kColTextSoft);
+    drawUtf8Clipped(effectDescription(fx), 24 + slideX, y + 40, 180,
+                    sel ? kColIce : kColTextMuted);
+
+    if (active) {
+      canvas_.fillCircle(TFT_WIDTH - 26 + slideX, y + kCardH / 2, 6, kColSunny);
+      canvas_.fillCircle(TFT_WIDTH - 26 + slideX, y + kCardH / 2, 2, kColBgDeep);
+    }
+  }
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
+}
+
+void PlayerUI::renderSystemInfo(uint8_t cursor, const SystemInfoView& info,
+                                const CoverArt* cover) {
+  if (!canvas_.isReady()) return;
+  const uint32_t t0 = micros();
+  const float dt = stepTime();
+  updateAccentSprings(cover, dt);
+  pageSlideSpring_.step(dt);
+
+  blitBackground(cover, true);
+  const int16_t slideX = static_cast<int16_t>(lroundf(pageSlideSpring_.value));
+
+  drawUtf8("系统信息 & 设置", 16 + slideX, 27, kColTextMain);
+
+  // Compact Hardware & Storage Overview Card (y = 38..108)
+  canvas_.fillRoundRect(14 + slideX, 38, TFT_WIDTH - 28, 70, 14, kColCard);
+  canvas_.drawRoundRect(14 + slideX, 38, TFT_WIDTH - 28, 70, 14, kColCardBorder);
+
+  char sdLine[44];
+  if (info.sdMounted) {
+    snprintf(sdLine, sizeof(sdLine), "TF: %s %lluGB @ %luMHz",
+             info.cardType != nullptr ? info.cardType : "SD",
+             static_cast<unsigned long long>(info.cardSizeMB / 1024ULL),
+             static_cast<unsigned long>(info.sdFreqHz / 1000000UL));
+  } else {
+    snprintf(sdLine, sizeof(sdLine), "TF: 未检测到存储卡");
+  }
+  drawUtf8Clipped(sdLine, 24 + slideX, 62, 192, kColIce);
+
+  char memLine[48];
+  snprintf(memLine, sizeof(memLine), "PSRAM %luMB · SRAM %luKB",
+           static_cast<unsigned long>(info.psramTotalMB),
+           static_cast<unsigned long>(info.freeHeapKB));
+  drawUtf8Clipped(memLine, 24 + slideX, 92, 192, kColMint);
+
+  // 3 Interactive Setting Pills (y = 118, 166, 214)
+  constexpr int16_t kOptTop = 118;
+  constexpr int16_t kOptStep = 48;
+  constexpr int16_t kOptH = 40;
+
+  sysCursorSpring_.setTarget(static_cast<float>(kOptTop + cursor * kOptStep));
+  sysCursorSpring_.step(dt);
+
+  for (uint8_t i = 0; i < 3; ++i) {
+    if (i == cursor) continue;
+    const int16_t y = kOptTop + i * kOptStep;
+    canvas_.fillRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 13, kColCard);
+    canvas_.drawRoundRect(14 + slideX, y, TFT_WIDTH - 28, kOptH, 13, kColCardBorder);
+  }
+
+  drawJellyPill(14 + slideX,
+                static_cast<int16_t>(lroundf(sysCursorSpring_.value)),
+                TFT_WIDTH - 28, kOptH, 13, kColSky, sysCursorSpring_.velocity);
+
+  char brightLabel[36];
+  snprintf(brightLabel, sizeof(brightLabel), "屏幕亮度: %u%%",
+           static_cast<unsigned>(userBrightnessPct_));
+  drawUtf8Centered(brightLabel, TFT_WIDTH / 2 + slideX, kOptTop + 21,
+                   cursor == 0 ? kColTextMain : kColTextSoft);
+  // Inline cartoon slider track for brightness
+  {
+    const int16_t sx = 30 + slideX;
+    const int16_t sy = kOptTop + 30;
+    const int16_t sw = TFT_WIDTH - 60;
+    canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
+    const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * userBrightnessPct_) / 100U);
+    if (fw > 0) canvas_.fillRoundRect(sx, sy, fw < 4 ? 4 : fw, 4, 2, cursor == 0 ? kColSunny : kColSky);
+  }
+
+  char maskLabel[40];
+  snprintf(maskLabel, sizeof(maskLabel), "海报遮罩浓度: %u%%",
+           static_cast<unsigned>(maskOpacityPct()));
+  drawUtf8Centered(maskLabel, TFT_WIDTH / 2 + slideX, kOptTop + kOptStep + 21,
+                   cursor == 1 ? kColTextMain : kColTextSoft);
+  // Inline cartoon slider track for poster mask opacity
+  {
+    const int16_t sx = 30 + slideX;
+    const int16_t sy = kOptTop + kOptStep + 30;
+    const int16_t sw = TFT_WIDTH - 60;
+    canvas_.fillRoundRect(sx, sy, sw, 4, 2, kColBgDeep);
+    const int16_t fw = static_cast<int16_t>((static_cast<uint32_t>(sw) * maskOpacityPct()) / 100U);
+    if (fw > 0) canvas_.fillRoundRect(sx, sy, fw < 4 ? 4 : fw, 4, 2, cursor == 1 ? kColSunny : kColSky);
+  }
+
+  drawUtf8Centered("重新挂载并扫描 TF 卡", TFT_WIDTH / 2 + slideX, kOptTop + 2 * kOptStep + 25,
+                   cursor == 2 ? kColTextMain : kColTextSoft);
+
+  canvas_.fillRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCard);
+  canvas_.drawRoundRect(14, 286, TFT_WIDTH - 28, 22, 11, kColCardBorder);
+  drawUtf8Centered("拧选 · 按住+拧调值", TFT_WIDTH / 2, 302, kColTextSoft);
+
+  drawFloatingHud(dt);
+  finishFrame(t0);
 }

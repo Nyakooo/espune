@@ -52,8 +52,8 @@ bool AudioEngine::setupI2s() {
   teardownI2s();
 
   i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  chanCfg.dma_desc_num = 6;
-  chanCfg.dma_frame_num = 240;
+  chanCfg.dma_desc_num = 8;
+  chanCfg.dma_frame_num = 512;
   chanCfg.auto_clear = true;
 
   if (i2s_new_channel(&chanCfg, &txChan_, nullptr) != ESP_OK) {
@@ -77,10 +77,26 @@ bool AudioEngine::setupI2s() {
     return false;
   }
 
+  currentSampleRate_ = AUDIO_SAMPLE_RATE;
   return true;
 }
 
-bool AudioEngine::begin(uint8_t initialVolumePct) {
+void AudioEngine::syncSampleRate() {
+  if (txChan_ == nullptr) return;
+  const uint32_t sr = source_.sampleRate();
+  if (sr < 8000U || sr > 192000U || sr == currentSampleRate_) {
+    return;
+  }
+  i2s_std_clk_config_t clkCfg = I2S_STD_CLK_DEFAULT_CONFIG(sr);
+  i2s_channel_disable(txChan_);
+  if (i2s_channel_reconfig_std_clock(txChan_, &clkCfg) == ESP_OK) {
+    currentSampleRate_ = sr;
+  }
+  i2s_channel_enable(txChan_);
+}
+
+bool AudioEngine::begin(uint8_t initialVolumePct, uint16_t startIndex,
+                        bool startPaused, uint32_t initialSeekMs) {
   if (initialized_) {
     return true;
   }
@@ -90,8 +106,8 @@ bool AudioEngine::begin(uint8_t initialVolumePct) {
     return false;
   }
 
-  trackIndex_ = 0;
-  status_ = PlaybackStatus::Playing;
+  trackIndex_ = (startIndex < trackCount_) ? startIndex : 0;
+  status_ = startPaused ? PlaybackStatus::Paused : PlaybackStatus::Playing;
   dsp_.reset(AudioEffect::Space3D);
   testTone_ = false;
   tonePhase_ = 0.0f;
@@ -102,6 +118,9 @@ bool AudioEngine::begin(uint8_t initialVolumePct) {
 
   if (!source_.openTrack(trackIndex_)) {
     return false;
+  }
+  if (initialSeekMs > 0) {
+    source_.seekToMs(initialSeekMs);
   }
 
   cmdQueue_ = xQueueCreate(16, sizeof(PlayerCommand));
@@ -114,6 +133,7 @@ bool AudioEngine::begin(uint8_t initialVolumePct) {
     cmdQueue_ = nullptr;
     return false;
   }
+  syncSampleRate();
 
   publishSnapshot();
 
@@ -131,11 +151,11 @@ bool AudioEngine::begin(uint8_t initialVolumePct) {
   return true;
 }
 
-bool AudioEngine::sendCommand(CommandType cmd) {
+bool AudioEngine::sendCommand(CommandType cmd, uint16_t arg) {
   if (!initialized_ || cmdQueue_ == nullptr) {
     return false;
   }
-  const PlayerCommand msg{cmd};
+  const PlayerCommand msg{cmd, arg};
   return xQueueSend(cmdQueue_, &msg, 0) == pdTRUE;
 }
 
@@ -150,11 +170,14 @@ PlayerSnapshot AudioEngine::snapshot() const {
 void AudioEngine::publishSnapshot() {
   PlayerSnapshot next{};
   next.status = status_;
+  next.playMode = playMode_;
   next.effect = dsp_.effect();
   next.testTone = testTone_;
   next.trackIndex = trackIndex_;
   next.trackCount = trackCount_;
   next.volumePct = volumePct_;
+  next.sampleRate = currentSampleRate_;
+  next.bitrate = source_.bitrate();
   next.positionMs = pendingTrackOpen_ ? 0U : source_.positionMs();
   next.durationMs = source_.durationMs(trackIndex_);
   next.trackTitle = testTone_ ? "440Hz SINE TEST" : source_.trackTitle(trackIndex_);
@@ -171,18 +194,32 @@ void AudioEngine::publishSnapshot() {
   portEXIT_CRITICAL(&snapshotMux_);
 }
 
-void AudioEngine::applyCommand(CommandType cmd) {
-  switch (cmd) {
+void AudioEngine::applyCommand(const PlayerCommand& cmd) {
+  switch (cmd.type) {
     case CommandType::TogglePlayPause:
       status_ = (status_ == PlaybackStatus::Playing) ? PlaybackStatus::Paused
                                                      : PlaybackStatus::Playing;
       ++stateSeq_;
       break;
 
+    case CommandType::SelectTrack:
+      trackCount_ = source_.trackCount();
+      if (trackCount_ > 0) {
+        trackIndex_ = (cmd.arg < trackCount_) ? cmd.arg : 0;
+        status_ = PlaybackStatus::Playing;
+        source_.openTrack(trackIndex_);
+        syncSampleRate();
+        dsp_.reset(dsp_.effect());
+        pendingTrackOpen_ = false;
+        ++stateSeq_;
+      }
+      break;
+
     case CommandType::NextTrack:
-      trackIndex_ = static_cast<uint8_t>((trackIndex_ + 1U) % trackCount_);
+      trackIndex_ = static_cast<uint16_t>((trackIndex_ + 1U) % trackCount_);
       if (currentGain_ <= kSilenceEpsilon || status_ == PlaybackStatus::Paused) {
         source_.openTrack(trackIndex_);
+        syncSampleRate();
         dsp_.reset(dsp_.effect());
         pendingTrackOpen_ = false;
       } else {
@@ -192,9 +229,10 @@ void AudioEngine::applyCommand(CommandType cmd) {
       break;
 
     case CommandType::PrevTrack:
-      trackIndex_ = static_cast<uint8_t>((trackIndex_ + trackCount_ - 1U) % trackCount_);
+      trackIndex_ = static_cast<uint16_t>((trackIndex_ + trackCount_ - 1U) % trackCount_);
       if (currentGain_ <= kSilenceEpsilon || status_ == PlaybackStatus::Paused) {
         source_.openTrack(trackIndex_);
+        syncSampleRate();
         dsp_.reset(dsp_.effect());
         pendingTrackOpen_ = false;
       } else {
@@ -206,6 +244,7 @@ void AudioEngine::applyCommand(CommandType cmd) {
     case CommandType::RestartTrack:
       if (currentGain_ <= kSilenceEpsilon || status_ == PlaybackStatus::Paused) {
         source_.openTrack(trackIndex_);
+        syncSampleRate();
         dsp_.reset(dsp_.effect());
         pendingTrackOpen_ = false;
       } else {
@@ -213,6 +252,45 @@ void AudioEngine::applyCommand(CommandType cmd) {
       }
       ++stateSeq_;
       break;
+
+    case CommandType::SeekForward: {
+      const uint32_t stepMs = (cmd.arg > 0 ? static_cast<uint32_t>(cmd.arg) : 5U) * 1000U;
+      const uint32_t curMs = source_.positionMs();
+      const uint32_t durMs = source_.durationMs(trackIndex_);
+      uint32_t targetMs = curMs + stepMs;
+      if (durMs > 1000U && targetMs > durMs - 1000U) {
+        targetMs = durMs - 1000U;
+      }
+      // Flush I2S DMA with silence before seeking so DAC never repeats stale audio
+      if (txChan_ != nullptr) {
+        memset(pcmBuf_, 0, sizeof(pcmBuf_));
+        size_t bw = 0;
+        i2s_channel_write(txChan_, pcmBuf_, sizeof(pcmBuf_), &bw, pdMS_TO_TICKS(20));
+      }
+      currentGain_ = 0.0f;
+      if (source_.seekToMs(targetMs)) {
+        dsp_.reset(dsp_.effect());
+        ++stateSeq_;
+      }
+      break;
+    }
+
+    case CommandType::SeekBackward: {
+      const uint32_t stepMs = (cmd.arg > 0 ? static_cast<uint32_t>(cmd.arg) : 5U) * 1000U;
+      const uint32_t curMs = source_.positionMs();
+      const uint32_t targetMs = (curMs > stepMs) ? (curMs - stepMs) : 0U;
+      if (txChan_ != nullptr) {
+        memset(pcmBuf_, 0, sizeof(pcmBuf_));
+        size_t bw = 0;
+        i2s_channel_write(txChan_, pcmBuf_, sizeof(pcmBuf_), &bw, pdMS_TO_TICKS(20));
+      }
+      currentGain_ = 0.0f;
+      if (source_.seekToMs(targetMs)) {
+        dsp_.reset(dsp_.effect());
+        ++stateSeq_;
+      }
+      break;
+    }
 
     case CommandType::VolumeUp: {
       const uint16_t nextVol = static_cast<uint16_t>(volumePct_) + AUDIO_VOLUME_STEP;
@@ -229,9 +307,32 @@ void AudioEngine::applyCommand(CommandType cmd) {
       break;
 
     case CommandType::ToggleEffect:
-      dsp_.setEffect((dsp_.effect() == AudioEffect::Space3D) ? AudioEffect::Original
-                                                             : AudioEffect::Space3D);
+      dsp_.setEffect(nextAudioEffect(dsp_.effect()));
       ++stateSeq_;
+      break;
+
+    case CommandType::PrevEffect:
+      dsp_.setEffect(prevAudioEffect(dsp_.effect()));
+      ++stateSeq_;
+      break;
+
+    case CommandType::SetEffect:
+      if (cmd.arg < static_cast<uint16_t>(AudioEffect::Count)) {
+        dsp_.setEffect(static_cast<AudioEffect>(cmd.arg));
+        ++stateSeq_;
+      }
+      break;
+
+    case CommandType::CyclePlayMode:
+      playMode_ = static_cast<PlayMode>((static_cast<uint8_t>(playMode_) + 1U) % 3U);
+      ++stateSeq_;
+      break;
+
+    case CommandType::SetPlayMode:
+      if (cmd.arg < 3U) {
+        playMode_ = static_cast<PlayMode>(cmd.arg);
+        ++stateSeq_;
+      }
       break;
 
     case CommandType::ToggleTestTone:
@@ -245,7 +346,7 @@ void AudioEngine::applyCommand(CommandType cmd) {
 void AudioEngine::drainCommands() {
   PlayerCommand cmd{};
   while (xQueueReceive(cmdQueue_, &cmd, 0) == pdTRUE) {
-    applyCommand(cmd.type);
+    applyCommand(cmd);
   }
 }
 
@@ -262,61 +363,8 @@ void AudioEngine::generateTestTone(int16_t* stereoOut, size_t frames) {
   }
 }
 
-void AudioEngine::updateVisualizer(const int16_t* stereoPcm, size_t frames, bool active) {
-  if (!active || frames == 0 || volumePct_ == 0) {
-    for (size_t b = 0; b < VISUALIZER_BARS; ++b) {
-      barLevels_[b] *= 0.90f;
-      if (barLevels_[b] < 0.5f) {
-        barLevels_[b] = 0.0f;
-      }
-    }
-    return;
-  }
-
-  const float volVisScale = 0.35f + 0.65f * (static_cast<float>(volumePct_) * 0.01f);
-  const float halfN = static_cast<float>(frames) * 0.5f;
-  const float invHalfN = 1.0f / halfN;
-
-  float s1[VISUALIZER_BARS]{};
-  float s2[VISUALIZER_BARS]{};
-
-  for (size_t i = 0; i < frames; ++i) {
-    const float mono =
-        (static_cast<float>(stereoPcm[i * 2]) + static_cast<float>(stereoPcm[i * 2 + 1])) *
-        (0.5f / 32768.0f);
-    const float w = (static_cast<float>(i) < halfN)
-                        ? (static_cast<float>(i) * invHalfN)
-                        : ((static_cast<float>(frames) - static_cast<float>(i)) * invHalfN);
-    const float x = mono * w;
-
-    for (size_t b = 0; b < VISUALIZER_BARS; ++b) {
-      const float s0 = x + goertzelCoeffs_[b] * s1[b] - s2[b];
-      s2[b] = s1[b];
-      s1[b] = s0;
-    }
-  }
-
-  const float norm = 1.0f / static_cast<float>(frames);
-  for (size_t b = 0; b < VISUALIZER_BARS; ++b) {
-    float power = s1[b] * s1[b] + s2[b] * s2[b] - goertzelCoeffs_[b] * s1[b] * s2[b];
-    if (power < 0.0f) {
-      power = 0.0f;
-    }
-    const float mag = sqrtf(power) * norm * kBarWeight[b] * volVisScale;
-    float target = sqrtf(mag) * 185.0f;
-    if (target > 100.0f) {
-      target = 100.0f;
-    }
-
-    if (target > barLevels_[b]) {
-      barLevels_[b] += (target - barLevels_[b]) * 0.42f;
-    } else {
-      barLevels_[b] = barLevels_[b] * 0.93f + target * 0.07f;
-      if (barLevels_[b] < 0.5f) {
-        barLevels_[b] = 0.0f;
-      }
-    }
-  }
+void AudioEngine::updateVisualizer(const int16_t* /*stereoPcm*/, size_t /*frames*/, bool /*active*/) {
+  // Spectrum visualizer disabled in favor of synced LRC lyrics display
 }
 
 void AudioEngine::taskEntry(void* arg) {
@@ -349,8 +397,21 @@ void AudioEngine::audioTaskLoop() {
                    (AUDIO_FRAMES_PER_CHUNK - produced) * 2 * sizeof(int16_t));
             break;
           } else {
-            trackIndex_ = static_cast<uint8_t>((trackIndex_ + 1U) % trackCount_);
+            if (trackCount_ > 0) {
+              if (playMode_ == PlayMode::SingleLoop) {
+                // Keep same trackIndex_
+              } else if (playMode_ == PlayMode::Shuffle && trackCount_ > 1) {
+                uint16_t nextIdx = static_cast<uint16_t>(esp_random() % trackCount_);
+                if (nextIdx == trackIndex_) {
+                  nextIdx = static_cast<uint16_t>((trackIndex_ + 1U) % trackCount_);
+                }
+                trackIndex_ = nextIdx;
+              } else {
+                trackIndex_ = static_cast<uint16_t>((trackIndex_ + 1U) % trackCount_);
+              }
+            }
             source_.openTrack(trackIndex_);
+            syncSampleRate();
             ++stateSeq_;
             if (source_.readFrames(pcmBuf_ + produced * 2, 1) == 0) {
               memset(pcmBuf_ + produced * 2, 0,
@@ -393,6 +454,7 @@ void AudioEngine::audioTaskLoop() {
       if (pendingTrackOpen_ && currentGain_ <= kSilenceEpsilon) {
         currentGain_ = 0.0f;
         source_.openTrack(trackIndex_);
+        syncSampleRate();
         dsp_.reset(dsp_.effect());
         pendingTrackOpen_ = false;
       }

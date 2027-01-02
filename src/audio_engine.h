@@ -16,8 +16,9 @@ class AudioEngine {
   explicit AudioEngine(AudioSource& source);
   ~AudioEngine();
 
-  bool begin(uint8_t initialVolumePct = AUDIO_DEFAULT_VOLUME);
-  bool sendCommand(CommandType cmd);
+  bool begin(uint8_t initialVolumePct = AUDIO_DEFAULT_VOLUME, uint16_t startIndex = 0,
+             bool startPaused = false, uint32_t initialSeekMs = 0);
+  bool sendCommand(CommandType cmd, uint16_t arg = 0);
   PlayerSnapshot snapshot() const;
   bool isInitialized() const { return initialized_; }
 
@@ -25,9 +26,10 @@ class AudioEngine {
   static void taskEntry(void* arg);
   void audioTaskLoop();
   void drainCommands();
-  void applyCommand(CommandType cmd);
+  void applyCommand(const PlayerCommand& cmd);
   void teardownI2s();
   bool setupI2s();
+  void syncSampleRate();
   void generateTestTone(int16_t* stereoOut, size_t frames);
   void updateVisualizer(const int16_t* stereoPcm, size_t frames, bool active);
   void publishSnapshot();
@@ -43,12 +45,14 @@ class AudioEngine {
 
   // Audio task owned state (Core 1 only)
   PlaybackStatus status_ = PlaybackStatus::Playing;
+  PlayMode playMode_ = PlayMode::ListLoop;
   Space3DProcessor dsp_;
   bool testTone_ = false;
   float tonePhase_ = 0.0f;
-  uint8_t trackIndex_ = 0;
-  uint8_t trackCount_ = 0;
+  uint16_t trackIndex_ = 0;
+  uint16_t trackCount_ = 0;
   uint8_t volumePct_ = AUDIO_DEFAULT_VOLUME;
+  uint32_t currentSampleRate_ = AUDIO_SAMPLE_RATE;
   uint32_t stateSeq_ = 0;
   float currentGain_ = 0.0f;
   bool pendingTrackOpen_ = false;

@@ -49,7 +49,7 @@
 #endif
 
 #ifndef TFT_SPI_FREQ
-#define TFT_SPI_FREQ 10000000UL
+#define TFT_SPI_FREQ 80000000UL
 #endif
 
 // I2S DAC (MAX98357A / PCM5102A, standard Philips 16-bit 44.1 kHz stereo)
@@ -79,7 +79,7 @@
 #endif
 
 #ifndef AUDIO_FRAMES_PER_CHUNK
-#define AUDIO_FRAMES_PER_CHUNK 256
+#define AUDIO_FRAMES_PER_CHUNK 512
 #endif
 
 #ifndef AUDIO_TASK_CORE
@@ -91,7 +91,7 @@
 #endif
 
 #ifndef AUDIO_TASK_STACK_BYTES
-#define AUDIO_TASK_STACK_BYTES 12288
+#define AUDIO_TASK_STACK_BYTES 16384
 #endif
 
 // UI & input controls
@@ -100,7 +100,7 @@
 #endif
 
 #ifndef UI_REFRESH_MS
-#define UI_REFRESH_MS 60UL
+#define UI_REFRESH_MS 12UL
 #endif
 
 #ifndef BOOT_BTN_PIN
@@ -113,4 +113,66 @@
 
 #ifndef BOOT_LONG_PRESS_MS
 #define BOOT_LONG_PRESS_MS 800UL
+#endif
+
+// EC11 Rotary Encoder (V635A module, 3.3V Active LOW, 20 detents/rev)
+#ifndef EC11_S1_PIN
+#define EC11_S1_PIN 40  // CLK (Phase A)
+#endif
+
+#ifndef EC11_S2_PIN
+#define EC11_S2_PIN 41  // DT (Phase B)
+#endif
+
+#ifndef EC11_KEY_PIN
+#define EC11_KEY_PIN 39  // Push switch (Active LOW)
+#endif
+
+#ifndef ENCODER_INVERT_DIR
+#define ENCODER_INVERT_DIR true
+#endif
+
+#ifndef EC11_PULSES_PER_DETENT
+#define EC11_PULSES_PER_DETENT 4
+#endif
+
+#ifndef EC11_KEY_DEBOUNCE_MS
+#define EC11_KEY_DEBOUNCE_MS 12UL
+#endif
+
+#ifndef EC11_KEY_LONG_PRESS_MS
+#define EC11_KEY_LONG_PRESS_MS 500UL
+#endif
+
+// TF Card (HW-125 module on dedicated HSPI, separate from ST7789 SPI)
+#ifndef SD_CS_PIN
+#define SD_CS_PIN 16
+#endif
+
+#ifndef SD_SCK_PIN
+#define SD_SCK_PIN 17
+#endif
+
+#ifndef SD_MOSI_PIN
+#define SD_MOSI_PIN 18
+#endif
+
+#ifndef SD_MISO_PIN
+#define SD_MISO_PIN 8
+#endif
+
+#ifndef SD_SPI_FREQ_HZ
+#define SD_SPI_FREQ_HZ 10000000UL
+#endif
+
+#ifndef SD_SPI_FALLBACK_FREQ_HZ
+#define SD_SPI_FALLBACK_FREQ_HZ 4000000UL
+#endif
+
+#ifndef SD_MAX_SCAN_DEPTH
+#define SD_MAX_SCAN_DEPTH 10
+#endif
+
+#ifndef SD_MAX_TRACKS
+#define SD_MAX_TRACKS 2048
 #endif
