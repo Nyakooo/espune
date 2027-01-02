@@ -63,6 +63,7 @@ class PlayerUI {
   void adjustUserBrightness(int32_t deltaPct);
   void setUserBrightnessPct(uint8_t pct);
   uint8_t userBrightnessPct() const { return userBrightnessPct_; }
+  void setBleUiState(bool connected, bool pendingApproval, bool allowSelected);
 
   void showMessage(const char* headline, const char* line1, const char* line2);
 
@@ -83,6 +84,9 @@ class PlayerUI {
   void drawJellyPill(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r,
                      uint16_t accent, float velocity);
   void drawFloatingHud(float dt);
+  void drawBleIcon(int16_t cx, int16_t cy, uint16_t color);
+  void drawBleStatusBadge();
+  void drawBleApprovalModal();
   void finishFrame(uint32_t frameStartUs);
   void drawCodecBadge(int16_t x, int16_t y, AudioCodecType codec);
   void drawMiniEq(int16_t x, int16_t y, bool playing, uint16_t color);
@@ -117,6 +121,9 @@ class PlayerUI {
   uint8_t cachedMaskAlpha_ = 0;
   uint8_t maskAlpha_ = 160;  // ~63% black translucent overlay (adjustable)
   uint8_t userBrightnessPct_ = 100;
+  bool bleConnected_ = false;
+  bool blePendingApproval_ = false;
+  bool bleAllowSelected_ = true;
 
   uint32_t lastFrameMs_ = 0;
   UiScreen activeScreen_ = UiScreen::Home;

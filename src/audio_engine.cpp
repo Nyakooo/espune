@@ -292,6 +292,25 @@ void AudioEngine::applyCommand(const PlayerCommand& cmd) {
       break;
     }
 
+    case CommandType::SeekToSec: {
+      const uint32_t durMs = source_.durationMs(trackIndex_);
+      uint32_t targetMs = static_cast<uint32_t>(cmd.arg) * 1000U;
+      if (durMs > 1000U && targetMs > durMs - 1000U) {
+        targetMs = durMs - 1000U;
+      }
+      if (txChan_ != nullptr) {
+        memset(pcmBuf_, 0, sizeof(pcmBuf_));
+        size_t bw = 0;
+        i2s_channel_write(txChan_, pcmBuf_, sizeof(pcmBuf_), &bw, pdMS_TO_TICKS(20));
+      }
+      currentGain_ = 0.0f;
+      if (source_.seekToMs(targetMs)) {
+        dsp_.reset(dsp_.effect());
+        ++stateSeq_;
+      }
+      break;
+    }
+
     case CommandType::VolumeUp: {
       const uint16_t nextVol = static_cast<uint16_t>(volumePct_) + AUDIO_VOLUME_STEP;
       volumePct_ = (nextVol > 100U) ? 100U : static_cast<uint8_t>(nextVol);
@@ -303,6 +322,11 @@ void AudioEngine::applyCommand(const PlayerCommand& cmd) {
       volumePct_ = (volumePct_ > AUDIO_VOLUME_STEP)
                        ? static_cast<uint8_t>(volumePct_ - AUDIO_VOLUME_STEP)
                        : 0U;
+      ++stateSeq_;
+      break;
+
+    case CommandType::SetVolume:
+      volumePct_ = (cmd.arg > 100U) ? 100U : static_cast<uint8_t>(cmd.arg);
       ++stateSeq_;
       break;
 

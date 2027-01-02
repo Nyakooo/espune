@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <vector>
 
 #include "config.h"
 
@@ -519,6 +520,139 @@ bool SdMusicLibrary::listDirectory(const char* dirPath) {
 
   status_ = (browserCount_ == 0) ? SdStatus::EmptyDir : SdStatus::Ready;
   return true;
+}
+
+bool SdMusicLibrary::listDirectoryToCallback(
+    const char* dirPath,
+    const std::function<void(const char* fullPath, const char* displayName,
+                             bool isDir, AudioCodecType codec)>& cb) const {
+  if (!mounted_ || !cb) return false;
+
+  String target = (dirPath != nullptr && dirPath[0] != '\0') ? String(dirPath) : String("/");
+  lock();
+  File dir = SD.open(target.c_str());
+  const bool validDir = (dir && dir.isDirectory());
+  if (!validDir) {
+    if (dir) dir.close();
+    unlock();
+    return false;
+  }
+  unlock();
+
+  uint16_t scanned = 0;
+  while (true) {
+    lock();
+    File entry = dir.openNextFile();
+    if (!entry) {
+      unlock();
+      break;
+    }
+    const bool isDir = entry.isDirectory();
+    String leafCopy(baseNameOf(entry.name()));
+    entry.close();
+    unlock();
+
+    if (!isIgnoredName(leafCopy.c_str())) {
+      String fullPath = (target == "/") ? (String("/") + leafCopy)
+                                        : (target + "/" + leafCopy);
+      if (isDir) {
+        cb(fullPath.c_str(), leafCopy.c_str(), true, AudioCodecType::Mp3);
+      } else {
+        AudioCodecType codec = AudioCodecType::Mp3;
+        if (matchAudioCodec(leafCopy.c_str(), &codec)) {
+          char titleBuf[160]{};
+          stripExtension(leafCopy.c_str(), titleBuf, sizeof(titleBuf));
+          cb(fullPath.c_str(), titleBuf, false, codec);
+        }
+      }
+    }
+
+    if (++scanned >= SD_MAX_TRACKS) break;
+    if ((scanned & 0x03U) == 0U) {
+      vTaskDelay(1);
+    }
+  }
+
+  lock();
+  dir.close();
+  unlock();
+  return true;
+}
+
+uint16_t SdMusicLibrary::scanAllTracksToCallback(
+    const std::function<bool(const char* fullPath, const char* displayTitle,
+                             AudioCodecType codec)>& cb,
+    uint16_t maxTracks) const {
+  if (!mounted_ || !cb) return 0;
+
+  struct DirTask {
+    String path;
+    uint8_t depth;
+  };
+  std::vector<DirTask> stack;
+  stack.push_back(DirTask{String("/"), 0});
+
+  uint16_t totalFound = 0;
+  uint16_t entriesVisited = 0;
+  bool keepGoing = true;
+
+  while (!stack.empty() && keepGoing && totalFound < maxTracks) {
+    DirTask cur = stack.back();
+    stack.pop_back();
+
+    lock();
+    File dir = SD.open(cur.path.c_str());
+    const bool validDir = (dir && dir.isDirectory());
+    if (!validDir) {
+      if (dir) dir.close();
+      unlock();
+      continue;
+    }
+    unlock();
+
+    while (keepGoing && totalFound < maxTracks) {
+      lock();
+      File entry = dir.openNextFile();
+      if (!entry) {
+        unlock();
+        break;
+      }
+      const bool isDir = entry.isDirectory();
+      String leafCopy(baseNameOf(entry.name()));
+      entry.close();
+      unlock();
+
+      if (!isIgnoredName(leafCopy.c_str())) {
+        String fullPath = (cur.path == "/") ? (String("/") + leafCopy)
+                                            : (cur.path + "/" + leafCopy);
+        if (isDir) {
+          if (cur.depth < SD_MAX_SCAN_DEPTH) {
+            stack.push_back(DirTask{fullPath, static_cast<uint8_t>(cur.depth + 1U)});
+          }
+        } else {
+          AudioCodecType codec = AudioCodecType::Mp3;
+          if (matchAudioCodec(leafCopy.c_str(), &codec)) {
+            char titleBuf[160]{};
+            stripExtension(leafCopy.c_str(), titleBuf, sizeof(titleBuf));
+            ++totalFound;
+            if (!cb(fullPath.c_str(), titleBuf, codec)) {
+              keepGoing = false;
+            }
+          }
+        }
+      }
+
+      if ((++entriesVisited & 0x03U) == 0U) {
+        vTaskDelay(1);
+      }
+    }
+
+    lock();
+    dir.close();
+    unlock();
+  }
+
+  return totalFound;
 }
 
 bool SdMusicLibrary::loadPlaylistFromCurrentDir(const char* selectedTrackPath,

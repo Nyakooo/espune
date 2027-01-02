@@ -6,7 +6,10 @@
 #include <SPI.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <functional>
 #include <stdint.h>
+
+#include "config.h"
 
 enum class SdStatus : uint8_t {
   NotMounted = 0,
@@ -60,6 +63,14 @@ class SdMusicLibrary {
 
   bool mount();
   bool listDirectory(const char* dirPath);
+  bool listDirectoryToCallback(
+      const char* dirPath,
+      const std::function<void(const char* fullPath, const char* displayName,
+                               bool isDir, AudioCodecType codec)>& cb) const;
+  uint16_t scanAllTracksToCallback(
+      const std::function<bool(const char* fullPath, const char* displayTitle,
+                               AudioCodecType codec)>& cb,
+      uint16_t maxTracks = SD_MAX_TRACKS) const;
   bool loadPlaylistFromCurrentDir(const char* selectedTrackPath, uint16_t* outSelectedIndex);
   void clearBrowser();
   void clearPlaylist();

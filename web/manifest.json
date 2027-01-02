@@ -1,0 +1,10 @@
+{
+  "name": "Espune 遥控器",
+  "short_name": "Espune",
+  "description": "ESP32-S3 便携 HiFi 播放器蓝牙遥控器",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1626",
+  "theme_color": "#0b1626",
+  "orientation": "portrait"
+}

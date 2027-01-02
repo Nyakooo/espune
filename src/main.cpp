@@ -3,6 +3,7 @@
 
 #include "audio_engine.h"
 #include "audio_mp3.h"
+#include "ble_remote.h"
 #include "config.h"
 #include "cover_art.h"
 #include "ec11_encoder.h"
@@ -37,6 +38,10 @@ Ec11Encoder ec11Encoder(EC11_S1_PIN, EC11_S2_PIN, EC11_KEY_PIN,
                         ENCODER_INVERT_DIR, EC11_PULSES_PER_DETENT,
                         EC11_KEY_DEBOUNCE_MS, EC11_KEY_LONG_PRESS_MS);
 QueueHandle_t ec11Queue = nullptr;
+BleRemoteService bleRemote;
+bool bleAllowSelected = true;
+BleConnState prevBleState = BleConnState::Disconnected;
+uint32_t lastBleStatusPushMs = 0;
 
 void ec11InputTask(void* /*arg*/) {
   while (true) {
@@ -642,6 +647,30 @@ void pollBootButton(uint32_t nowMs) {
 void handleEc11Event(const Ec11PollResult& ev) {
   const uint32_t now = millis();
   noteUserActivity(now);
+
+  // Intercept input when Bluetooth connection approval modal is active
+  if (bleRemote.isPendingApproval()) {
+    if (ev.detentDelta != 0) {
+      bleAllowSelected = !bleAllowSelected;
+      uiForceRedraw = true;
+    }
+    if (ev.button == Ec11ButtonEvent::ShortPress) {
+      if (bleAllowSelected) {
+        bleRemote.approveConnection();
+        playerUI.triggerToast("蓝牙已连接");
+      } else {
+        bleRemote.rejectConnection();
+        playerUI.triggerToast("已拒绝蓝牙");
+      }
+      uiForceRedraw = true;
+    } else if (ev.button == Ec11ButtonEvent::LongPress) {
+      bleRemote.rejectConnection();
+      playerUI.triggerToast("已拒绝蓝牙");
+      uiForceRedraw = true;
+    }
+    return;
+  }
+
   if (appMode == AppMode::Error) {
     if (ev.button != Ec11ButtonEvent::None) {
       mountAndOpenHome();
@@ -847,7 +876,184 @@ void pollEc11(uint32_t nowMs) {
   }
 }
 
+void pushBleStatusNow() {
+  if (!bleRemote.isAuthorized()) return;
+  PlayerSnapshot snap{};
+  if (audioEngine.isInitialized()) {
+    snap = audioEngine.snapshot();
+  } else {
+    snap.status = PlaybackStatus::Paused;
+    snap.playMode = desiredPlayMode;
+    snap.effect = desiredEffect;
+    snap.volumePct = desiredVolumePct;
+    snap.trackTitle = "未选择歌曲";
+  }
+  bleRemote.sendStatus(snap, loadedMetaPath.c_str(),
+                       playerUI.userBrightnessPct(), playerUI.maskOpacityPct());
+}
+
+void playTrackByPath(const char* fullPath) {
+  if (fullPath == nullptr || fullPath[0] == '\0' || !sdLibrary.isMounted()) return;
+  String target(fullPath);
+
+  if (audioEngine.isInitialized() && target == loadedMetaPath) {
+    const PlayerSnapshot snap = audioEngine.snapshot();
+    if (snap.status == PlaybackStatus::Paused) {
+      dispatchCommand("[BLE:PLAY]", CommandType::TogglePlayPause);
+    }
+    switchScreen(AppMode::Player, 1);
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+    return;
+  }
+
+  const String dir = sdLibrary.parentDirOf(target.c_str());
+  if (!sdLibrary.listDirectory(dir.c_str())) {
+    return;
+  }
+  for (uint16_t i = 0; i < sdLibrary.browserCount(); ++i) {
+    const SdBrowserItem* it = sdLibrary.browserItemAt(i);
+    if (it != nullptr && !it->isDir && it->fullPath != nullptr && target == it->fullPath) {
+      browserCursor = i;
+      startPlayingSelectedTrack(*it);
+      uiForceRedraw = true;
+      pushBleStatusNow();
+      return;
+    }
+  }
+}
+
+void setupBleRemote() {
+  BleRemoteCallbacks cbs{};
+  cbs.onRequestSync = []() { pushBleStatusNow(); };
+  cbs.onTogglePlayPause = []() {
+    if (!audioEngine.isInitialized()) return;
+    const PlayerSnapshot snap = dispatchCommand("[BLE:TOGGLE]", CommandType::TogglePlayPause);
+    playerUI.triggerCoverBounce();
+    if (snap.status == PlaybackStatus::Paused && !loadedMetaPath.isEmpty()) {
+      const String dir = sdLibrary.parentDirOf(loadedMetaPath.c_str());
+      savePlaybackToNvs(dir.c_str(), loadedMetaPath.c_str(), snap.positionMs);
+    }
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onNextTrack = []() {
+    if (!audioEngine.isInitialized()) return;
+    const PlayerSnapshot snap = dispatchCommand("[BLE:NEXT]", CommandType::NextTrack);
+    syncTrackAssets(snap.trackIndex);
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onPrevTrack = []() {
+    if (!audioEngine.isInitialized()) return;
+    const PlayerSnapshot snap = dispatchCommand("[BLE:PREV]", CommandType::PrevTrack);
+    syncTrackAssets(snap.trackIndex);
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSetVolume = [](uint8_t vol) {
+    desiredVolumePct = (vol > 100U) ? 100U : vol;
+    if (audioEngine.isInitialized()) {
+      const PlayerSnapshot snap = dispatchCommand("[BLE:VOL]", CommandType::SetVolume, desiredVolumePct);
+      playerUI.triggerVolumeHud(snap.volumePct);
+    }
+    saveSettingsToNvs();
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSeekToSec = [](uint16_t sec) {
+    if (!audioEngine.isInitialized()) return;
+    const PlayerSnapshot snap = dispatchCommand("[BLE:SEEK]", CommandType::SeekToSec, sec);
+    playerUI.triggerSeekHud(0, static_cast<uint32_t>(sec) * 1000U, snap.durationMs);
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSetEffect = [](uint8_t fxIdx) {
+    constexpr uint8_t kCount = static_cast<uint8_t>(AudioEffect::Count);
+    if (fxIdx >= kCount) return;
+    desiredEffect = static_cast<AudioEffect>(fxIdx);
+    effectsCursor = fxIdx;
+    if (audioEngine.isInitialized()) {
+      dispatchCommand("[BLE:FX]", CommandType::SetEffect, fxIdx);
+    }
+    saveSettingsToNvs();
+    playerUI.triggerToast(audioEffectNameZh(desiredEffect));
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSetPlayMode = [](uint8_t modeIdx) {
+    if (modeIdx >= 3U) return;
+    desiredPlayMode = static_cast<PlayMode>(modeIdx);
+    if (audioEngine.isInitialized()) {
+      dispatchCommand("[BLE:MODE]", CommandType::SetPlayMode, modeIdx);
+    }
+    saveSettingsToNvs();
+    playerUI.triggerToast(playModeLabel(desiredPlayMode));
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSetBrightness = [](uint8_t pct) {
+    playerUI.setUserBrightnessPct(pct);
+    saveSettingsToNvs();
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onSetMaskOpacity = [](uint8_t pct) {
+    playerUI.setMaskOpacityPct(pct);
+    saveSettingsToNvs();
+    noteUserActivity(millis());
+    uiForceRedraw = true;
+    pushBleStatusNow();
+  };
+  cbs.onListDir = [](const char* dirPath) {
+    const char* target = (dirPath != nullptr && dirPath[0] != '\0') ? dirPath : "/";
+    bleRemote.sendDirStart(target);
+    uint16_t count = 0;
+    sdLibrary.listDirectoryToCallback(
+        target,
+        [&count](const char* fullPath, const char* name, bool isDir, AudioCodecType codec) {
+          bleRemote.sendDirItem(isDir, fullPath, name, audioCodecTag(codec));
+          ++count;
+          if ((count & 0x03U) == 0U) {
+            delay(8);
+          }
+        });
+    bleRemote.sendDirEnd(count);
+  };
+  cbs.onPlayPath = [](const char* fullPath) {
+    playTrackByPath(fullPath);
+  };
+  cbs.onRequestIndex = []() {
+    bleRemote.sendIndexStart();
+    uint16_t sent = 0;
+    sdLibrary.scanAllTracksToCallback(
+        [&sent](const char* fullPath, const char* title, AudioCodecType codec) -> bool {
+          if (!bleRemote.isAuthorized()) return false;
+          bleRemote.sendIndexTrack(fullPath, title, audioCodecTag(codec));
+          ++sent;
+          if ((sent & 0x03U) == 0U) {
+            delay(10);
+          }
+          return true;
+        });
+    bleRemote.sendIndexEnd(sent);
+  };
+
+  bleRemote.setCallbacks(cbs);
+  bleRemote.begin("Espune");
+}
+
 void renderActiveUi() {
+  playerUI.setBleUiState(bleRemote.isAuthorized(), bleRemote.isPendingApproval(), bleAllowSelected);
   PlayerSnapshot snap{};
   if (audioEngine.isInitialized()) {
     snap = audioEngine.snapshot();
@@ -963,6 +1169,7 @@ void setup() {
     playerUI.showMessage("NO TF CARD", diag, "短按旋钮重试");
   }
   lastUserActivityMs = millis();
+  setupBleRemote();
   printHelp();
 }
 
@@ -971,6 +1178,21 @@ void loop() {
   pollSerial();
   pollBootButton(nowMs);
   pollEc11(nowMs);
+  bleRemote.poll(nowMs);
+
+  if (bleRemote.consumeJustRequested()) {
+    bleAllowSelected = true;
+    noteUserActivity(nowMs);
+    uiForceRedraw = true;
+  }
+  if (bleRemote.state() != prevBleState) {
+    prevBleState = bleRemote.state();
+    uiForceRedraw = true;
+  }
+  if (bleRemote.isAuthorized() && (nowMs - lastBleStatusPushMs) >= 450UL) {
+    lastBleStatusPushMs = nowMs;
+    pushBleStatusNow();
+  }
 
   // Power-saving backlight auto-dim after 30s of inactivity (never brighter than user setting)
   const uint32_t idleCheckMs = millis();

@@ -20,6 +20,7 @@ constexpr uint16_t kColIce        = 0xAF3F;  // #A8E6FF Glossy Ice Blue Highligh
 constexpr uint16_t kColSunny      = 0xFEA9;  // #FFD44A Sunny Cartoon Yellow
 constexpr uint16_t kColMint       = 0x4F36;  // #4CE6B2 Fresh Mint
 constexpr uint16_t kColAzure      = 0x3C9F;  // #3892FF Vivid Azure
+constexpr uint16_t kColCoral      = 0xFAAC;  // #FF5566 Soft Reject Red
 constexpr uint16_t kColTextMain   = 0xFFFF;  // #FFFFFF Crisp White
 constexpr uint16_t kColTextSoft   = 0xDF7F;  // #DCEDFF Soft Sky White
 constexpr uint16_t kColTextMuted  = 0x8594;  // #84B2A4 Muted Sky Gray
@@ -217,7 +218,92 @@ float PlayerUI::stepTime() {
   return dt;
 }
 
+void PlayerUI::setBleUiState(bool connected, bool pendingApproval, bool allowSelected) {
+  bleConnected_ = connected;
+  blePendingApproval_ = pendingApproval;
+  bleAllowSelected_ = allowSelected;
+}
+
+void PlayerUI::drawBleIcon(int16_t cx, int16_t cy, uint16_t color) {
+  // Crisp 9x11 vector Bluetooth rune centered at (cx, cy)
+  canvas_.drawFastVLine(cx, cy - 5, 11, color);
+  canvas_.drawLine(cx, cy - 5, cx + 3, cy - 2, color);
+  canvas_.drawLine(cx + 3, cy - 2, cx - 3, cy + 3, color);
+  canvas_.drawLine(cx, cy + 5, cx + 3, cy + 2, color);
+  canvas_.drawLine(cx + 3, cy + 2, cx - 3, cy - 3, color);
+}
+
+void PlayerUI::drawBleStatusBadge() {
+  if (!bleConnected_) return;
+  int16_t bx = 152;
+  int16_t by = 10;
+  switch (activeScreen_) {
+    case UiScreen::Home:       bx = 150; by = 10; break;
+    case UiScreen::Browser:    bx = 172; by = 10; break;
+    case UiScreen::Player:     bx = 168; by = 9;  break;
+    case UiScreen::Effects:    bx = 118; by = 11; break;
+    case UiScreen::SystemInfo: bx = 206; by = 10; break;
+    default: break;
+  }
+  canvas_.fillRoundRect(bx, by, 20, 16, 8, kColCard);
+  canvas_.drawRoundRect(bx, by, 20, 16, 8, kColSky);
+  drawBleIcon(bx + 10, by + 8, kColIce);
+}
+
+void PlayerUI::drawBleApprovalModal() {
+  if (!blePendingApproval_) return;
+
+  // Translucent backdrop dim by blending existing canvas pixels toward deep navy
+  uint16_t* buf = canvas_.buffer();
+  if (buf != nullptr) {
+    constexpr size_t kTotal = static_cast<size_t>(TFT_WIDTH) * TFT_HEIGHT;
+    for (size_t i = 0; i < kTotal; ++i) {
+      const uint16_t p = buf[i];
+      // Fast 50% darken in RGB565
+      buf[i] = (p & 0xF7DE) >> 1;
+    }
+  }
+
+  constexpr int16_t mx = 18;
+  constexpr int16_t my = 80;
+  constexpr int16_t mw = TFT_WIDTH - 36;
+  constexpr int16_t mh = 160;
+  canvas_.fillRoundRect(mx, my, mw, mh, 18, kColCard);
+  canvas_.drawRoundRect(mx, my, mw, mh, 18, kColSky);
+  canvas_.drawRoundRect(mx + 1, my + 1, mw - 2, mh - 2, 17, kColCardBorder);
+
+  // Top Bluetooth icon badge
+  canvas_.fillCircle(TFT_WIDTH / 2, my + 28, 16, kColBgDeep);
+  canvas_.drawCircle(TFT_WIDTH / 2, my + 28, 16, kColSky);
+  drawBleIcon(TFT_WIDTH / 2, my + 28, kColIce);
+
+  drawUtf8Centered("蓝牙连接请求", TFT_WIDTH / 2, my + 68, kColTextMain);
+  drawUtf8Centered("手机请求遥控播放器", TFT_WIDTH / 2, my + 90, kColTextSoft);
+
+  // Two tactile buttons: 拒绝 (left) | 允许 (right)
+  constexpr int16_t btnY = my + 104;
+  constexpr int16_t btnW = 82;
+  constexpr int16_t btnH = 32;
+  constexpr int16_t leftX = mx + 14;
+  constexpr int16_t rightX = mx + mw - 14 - btnW;
+
+  const bool denySel = !bleAllowSelected_;
+  const bool allowSel = bleAllowSelected_;
+
+  canvas_.fillRoundRect(leftX, btnY, btnW, btnH, 12, denySel ? kColCoral : kColBgDeep);
+  canvas_.drawRoundRect(leftX, btnY, btnW, btnH, 12, denySel ? kColTextMain : kColCardBorder);
+  drawUtf8Centered("拒绝", leftX + btnW / 2, btnY + 22, denySel ? kColTextMain : kColTextSoft);
+
+  canvas_.fillRoundRect(rightX, btnY, btnW, btnH, 12, allowSel ? kColSky : kColBgDeep);
+  canvas_.drawRoundRect(rightX, btnY, btnW, btnH, 12, allowSel ? kColSunny : kColCardBorder);
+  drawUtf8Centered("允许", rightX + btnW / 2, btnY + 22, allowSel ? kColTextMain : kColTextSoft);
+
+  drawUtf8Centered("拧选切换 · 短按确认", TFT_WIDTH / 2, my + mh - 6, kColTextMuted);
+}
+
 void PlayerUI::finishFrame(uint32_t frameStartUs) {
+  drawBleStatusBadge();
+  drawBleApprovalModal();
   const uint32_t pushStartUs = micros();
   canvas_.pushToDisplay(display_);
   const uint32_t endUs = micros();
