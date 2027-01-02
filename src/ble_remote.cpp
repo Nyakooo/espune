@@ -151,6 +151,7 @@ void BleRemoteService::poll(uint32_t nowMs) {
 
 void BleRemoteService::handleCommandLine(const String& line) {
   if (line == "SYNC") {
+    sendLine("AUTH|OK");
     if (callbacks_.onRequestSync) callbacks_.onRequestSync();
   } else if (line == "TOGGLE") {
     if (callbacks_.onTogglePlayPause) callbacks_.onTogglePlayPause();

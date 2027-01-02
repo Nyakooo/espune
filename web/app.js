@@ -204,8 +204,11 @@
       updateConnectButton();
       setBanner('已连上 Espune！请在播放器屏幕上选择「允许」并短按确认。', 'warn');
 
-      // Ping SYNC so ESP32 reminds AUTH|WAIT or sends status immediately
-      setTimeout(() => sendCmd('SYNC'), 250);
+      // Ping SYNC so ESP32 immediately replies AUTH|OK (if already approved) or AUTH|WAIT
+      setTimeout(() => sendCmd('SYNC'), 80);
+      setTimeout(() => {
+        if (state.connected && !state.authorized) sendCmd('SYNC');
+      }, 700);
     } catch (err) {
       if (err && err.name === 'NotFoundError') {
         setBanner('');
@@ -269,6 +272,16 @@
     }
 
     if (tag === 'S' && parts.length >= 15) {
+      if (!state.authorized) {
+        state.authorized = true;
+        updateConnectButton();
+        setBanner('');
+        showToast('Espune 已连接');
+        requestDir('/');
+        if (state.allTracks.length === 0) {
+          requestGlobalIndex();
+        }
+      }
       state.playing = parts[1] === '1';
       state.volume = parseInt(parts[2], 10) || 0;
       state.fx = parseInt(parts[3], 10) || 0;
