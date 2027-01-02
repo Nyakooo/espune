@@ -342,6 +342,19 @@ void syncTrackAssets(uint16_t trackIndex) {
 
 void startPlayingSelectedTrack(const SdBrowserItem& item) {
   String chosenPath = (item.fullPath != nullptr) ? String(item.fullPath) : String("");
+
+  // Clicking the already-loaded track simply enters the Player screen (resuming if paused)
+  // instead of restarting from 0:00.
+  if (audioEngine.isInitialized() && !chosenPath.isEmpty() && chosenPath == loadedMetaPath) {
+    const PlayerSnapshot snap = audioEngine.snapshot();
+    if (snap.status == PlaybackStatus::Paused) {
+      audioEngine.sendCommand(CommandType::TogglePlayPause);
+    }
+    switchScreen(AppMode::Player, 1);
+    noteUserActivity(millis());
+    return;
+  }
+
   uint16_t startIdx = 0;
 
   sdLibrary.lock();
