@@ -2,7 +2,7 @@
 
 本文档根据当前工程代码与实机验证方案整理，提供矢量实物原型接线图、GY-PCM5102 背面焊盘实景短接图、系统总线架构图、完整网络表、GPIO 避让规则与通电前检查清单。全部引脚与总线参数均与 [src/config.h](../src/config.h)、[src/st7789_dma.h](../src/st7789_dma.h)、[src/audio_engine.cpp](../src/audio_engine.cpp)、[src/sd_library.cpp](../src/sd_library.cpp) 和 [src/ec11_encoder.cpp](../src/ec11_encoder.cpp) 保持一致。
 
-图纸由 [scripts/generate_schematics.py](../scripts/generate_schematics.py) 生成，修改引脚后可运行以下命令重新生成矢量图：
+图纸由 [scripts/generate_schematics.py](../scripts/generate_schematics.py) 生成。当前脚本中的引脚与连线映射为显式配置，调整引脚时请同步更新 [src/config.h](../src/config.h) 与该脚本，然后运行以下命令重新生成矢量图：
 
 ```bash
 python3 scripts/generate_schematics.py

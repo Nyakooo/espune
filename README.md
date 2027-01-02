@@ -122,7 +122,9 @@ pio device monitor -b 115200
 ├── platformio.ini            # PlatformIO 构建配置（esp32-s3-devkitc-1 与 PC SDL2 simulator）
 ├── docs/
 │   ├── HARDWARE_SCHEMATIC.md # 硬件原理图、电源拓扑、分模块排针/焊盘图纸与网络表
-│   └── assets/cover.jpg      # README 实物封面图
+│   └── assets/               # 封面图与矢量实物接线图/PCM5102 背面焊盘图
+├── scripts/
+│   └── generate_schematics.py# 矢量实物接线图与 PCM5102 背面焊盘图生成脚本
 ├── include/
 │   ├── lv_conf.h             # PC 模拟器 LVGL 配置
 │   └── third_party/          # dr_flac.h、stb_vorbis.c 等单头文件解码器
