@@ -1271,9 +1271,14 @@ void loop() {
     prevBleState = bleRemote.state();
     uiForceRedraw = true;
   }
-  if (bleRemote.isAuthorized() && (nowMs - lastBleStatusPushMs) >= 450UL) {
-    lastBleStatusPushMs = nowMs;
-    pushBleStatusNow();
+  if (bleRemote.isAuthorized()) {
+    const bool playingNow = audioEngine.isInitialized() &&
+                            audioEngine.snapshot().status == PlaybackStatus::Playing;
+    const uint32_t pushIntervalMs = playingNow ? 800UL : 3000UL;
+    if ((nowMs - lastBleStatusPushMs) >= pushIntervalMs) {
+      lastBleStatusPushMs = nowMs;
+      pushBleStatusNow();
+    }
   }
 
   // Power-saving backlight auto-dim after 30s of inactivity (never brighter than user setting)

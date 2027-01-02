@@ -85,9 +85,12 @@ bool BleRemoteService::removeTrustedAddr(const char* addr) {
 }
 
 void BleRemoteService::ensureAdvertising() {
-  if (!started_) return;
+  if (!started_ || !enabled_) return;
   if (stream_.peerCount() < kMaxConcurrentPeers) {
-    BLE.getAdvertising().start();
+    BLEAdvertising adv = BLE.getAdvertising();
+    if (!adv.isAdvertising()) {
+      adv.start();
+    }
   }
 }
 
@@ -259,9 +262,19 @@ String BleRemoteService::sanitizeField(const char* src) {
 }
 
 void BleRemoteService::sendLine(const char* line) {
-  if (!started_ || !stream_.isConnected() || line == nullptr) return;
+  if (!started_ || !enabled_ || !stream_.isConnected() || line == nullptr) return;
   const size_t len = strlen(line);
   if (len == 0) return;
+
+  // Append '\n' into one buffer so short lines go out in a single BLE GATT notification
+  // (cuts NimBLE TX mbuf pressure in half and avoids stalling on sleeping peers)
+  if (len < 180U) {
+    uint8_t pkt[181];
+    memcpy(pkt, line, len);
+    pkt[len] = '\n';
+    stream_.write(pkt, len + 1U);
+    return;
+  }
 
   size_t offset = 0;
   while (offset < len && stream_.isConnected()) {
