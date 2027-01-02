@@ -254,14 +254,15 @@
         updateConnectButton();
         setBanner('请在 Espune 播放器屏幕上选择「允许」并短按旋钮确认连接。', 'warn');
       } else if (status === 'OK') {
-        state.authorized = true;
-        updateConnectButton();
-        setBanner('');
-        showToast('Espune 已授权连接');
-        sendCmd('SYNC');
-        requestDir('/');
-        if (state.allTracks.length === 0) {
-          requestGlobalIndex();
+        if (!state.authorized) {
+          state.authorized = true;
+          updateConnectButton();
+          setBanner('');
+          showToast('Espune 已授权连接');
+          requestDir('/');
+          if (state.allTracks.length === 0) {
+            requestGlobalIndex();
+          }
         }
       } else if (status === 'DENY') {
         state.authorized = false;
